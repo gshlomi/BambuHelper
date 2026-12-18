@@ -9,10 +9,15 @@ on:
       - 'include/**'
       - 'web/**'
       - 'test/native_epaper/**'
+      - 'flasher/**'
+      - 'tools/build_xiao_flasher.py'
       - '.github/workflows/xiao-epaper.yml'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: xiao-epaper-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,8 +32,11 @@ jobs:
         run: |
           g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/native_epaper/test_refresh.cpp -o /tmp/epaper-test
           /tmp/epaper-test
-      - name: Portal JS syntax
-        run: node --check web/app.js
+      - name: Portal and flasher JS syntax
+        run: |
+          node --check web/app.js
+          node --check flasher/install.js
+          python -m py_compile tools/build_xiao_flasher.py
       - name: Build XIAO ESP32-C3
         run: pio run -e xiao_epaper_75
       - name: Verify OTA slot size
@@ -50,3 +58,38 @@ jobs:
             LICENSE
             licenses/GxEPD2-GPL-3.0.txt
           if-no-files-found: error
+      - name: Stage dedicated web flasher
+        if: github.repository == 'gshlomi/BambuHelper' && github.ref == 'refs/heads/xiao-epaper' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          b=.pio/build/xiao_epaper_75
+          pio pkg list -e xiao_epaper_75 > "$RUNNER_TEMP/xiao-packages.txt"
+          mkdir -p "$RUNNER_TEMP/esp-web-tools"
+          npm pack esp-web-tools@10.4.0 --ignore-scripts --pack-destination "$RUNNER_TEMP/esp-web-tools"
+          tar -xzf "$RUNNER_TEMP/esp-web-tools/esp-web-tools-10.4.0.tgz" -C "$RUNNER_TEMP/esp-web-tools"
+          python tools/build_xiao_flasher.py --commit "$GITHUB_SHA" \
+            --build-dir "$b" --libdeps .pio/libdeps/xiao_epaper_75 \
+            --packages "$RUNNER_TEMP/xiao-packages.txt" \
+            --web-tools-package "$RUNNER_TEMP/esp-web-tools/package" \
+            --output "$RUNNER_TEMP/xiao-pages"
+      - name: Upload Pages site
+        if: github.repository == 'gshlomi/BambuHelper' && github.ref == 'refs/heads/xiao-epaper' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/xiao-pages
+
+  deploy:
+    if: github.repository == 'gshlomi/BambuHelper' && github.ref == 'refs/heads/xiao-epaper' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy web flasher
+        id: deployment
+        uses: actions/deploy-pages@v4

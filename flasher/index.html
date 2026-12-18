@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Install BambuHelper on the Seeed Studio XIAO 7.5-inch black-and-white ePaper panel.">
+  <meta name="color-scheme" content="light">
+  <title>BambuHelper | XIAO ePaper installer</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="install.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="./">BambuHelper<span> / ePaper</span></a>
+    <a href="https://github.com/gshlomi/BambuHelper/tree/xiao-epaper">Source on GitHub ↗</a>
+  </header>
+  <main>
+    <section class="intro">
+      <p class="eyebrow">XIAO ePaper firmware</p>
+      <h1>Install BambuHelper.</h1>
+      <p class="lead">Connect your panel over USB and install the printer dashboard directly from your browser.</p>
+    </section>
+    <div class="layout">
+      <section class="panel install" aria-labelledby="device-heading">
+        <div class="device">
+          <div class="device-mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+          <div>
+            <h2 id="device-heading">Seeed XIAO 7.5″ ePaper</h2>
+            <p>800 × 480 · ESP32-C3 · 4 MB flash</p>
+          </div>
+        </div>
+        <div class="build">
+          <div><span>Firmware</span><strong>__VERSION__</strong></div>
+          <div><span>Channel</span><strong>Experimental</strong></div>
+          <div><span>Build</span><a href="https://github.com/gshlomi/BambuHelper/commit/__COMMIT__">__SHORT_COMMIT__</a></div>
+        </div>
+        <p class="warning"><strong>Before installing:</strong> use only the monochrome XIAO panel (SKU 114993635). A first flash replaces the existing firmware and partition layout; back up anything you need. Other ESP32-C3 displays are not compatible.</p>
+        <label class="confirmation"><input type="checkbox" id="confirm-device"> <span>I have this exact panel and am ready to replace its firmware.</span></label>
+        <esp-web-install-button id="installer" manifest="__FIRMWARE_DIR__/manifest.json">
+          <button type="button" class="primary" id="install-button" slot="activate" disabled>Connect &amp; install <span aria-hidden="true">→</span></button>
+          <span slot="unsupported">Use Chrome or Edge on a computer to install.</span>
+          <span slot="not-allowed">Open this page over HTTPS to install.</span>
+        </esp-web-install-button>
+        <p id="install-status" class="status" role="status">Checking browser support…</p>
+        <noscript><p>Enable JavaScript for browser flashing, or use the firmware downloads.</p></noscript>
+      </section>
+      <aside class="panel steps" aria-labelledby="steps-heading">
+        <h2 id="steps-heading">Get started</h2>
+        <ol>
+          <li><strong>Connect via USB-C</strong><span>Use a data-capable USB cable and desktop Chrome or Edge.</span></li>
+          <li><strong>Install the firmware</strong><span>Select the panel’s serial port when prompted. If it isn’t detected, try the XIAO BOOT procedure.</span></li>
+          <li><strong>Configure Wi-Fi</strong><span>Use the Wi-Fi dialog if offered. Otherwise wait for the setup hotspot and follow the display instructions.</span></li>
+          <li><strong>Add your printer</strong><span>Open the panel’s LAN web portal and configure your Bambu Lab printer.</span></li>
+        </ol>
+        <a class="guide" href="https://github.com/gshlomi/BambuHelper/blob/__COMMIT__/XIAO-EPAPER.md">Read the full setup guide ↗</a>
+      </aside>
+    </div>
+    <section class="downloads" aria-labelledby="downloads-heading">
+      <h2 id="downloads-heading">Manual downloads</h2>
+      <div class="download-list">
+        <a href="__FIRMWARE_DIR__/BambuHelper-xiao_epaper_75-Full.bin" download><strong>Full USB image</strong><span>First installation · flash at 0x0</span><span class="arrow" aria-hidden="true">↓</span></a>
+        <a href="__FIRMWARE_DIR__/BambuHelper-xiao_epaper_75-OTA.bin" download><strong>OTA application</strong><span>Existing XIAO ePaper installations only</span><span class="arrow" aria-hidden="true">↓</span></a>
+        <a href="__FIRMWARE_DIR__/source.zip" download><strong>Source archive</strong><span>Project, build files and linked libraries</span><span class="arrow" aria-hidden="true">↓</span></a>
+      </div>
+      <p class="details"><a href="__FIRMWARE_DIR__/SHA256SUMS.txt">SHA-256 checksums</a> · <a href="__FIRMWARE_DIR__/GPL-3.0.txt">GPLv3 driver license</a> · <a href="__FIRMWARE_DIR__/LICENSE">Upstream MIT license</a></p>
+    </section>
+    <footer>Experimental port of <a href="https://github.com/Keralots/BambuHelper">Keralots/BambuHelper</a>. Physical display, Wi-Fi setup and battery life still require device testing. Browser installation powered by <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>.</footer>
+  </main>
+</body>
+</html>

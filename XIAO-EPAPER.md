@@ -4,6 +4,14 @@ This is an additive hardware port of [Keralots/BambuHelper](https://github.com/K
 
 **Target:** Seeed Studio XIAO 7.5-inch ePaper Panel, SKU 114993635, integrated XIAO ESP32-C3, 800×480 black/white UC8179 display. Not the color ePaper or reTerminal products. The driver uses the GxEPD2 GDEW075T7-compatible UC8179 implementation; the controller and wiring are documented, but the exact glass/LUT compatibility needs a real panel test.
 
+## Web flasher (recommended for first installation)
+
+Open [the dedicated XIAO ePaper installer](https://gshlomi.github.io/BambuHelper/) in desktop Chrome or Edge, connect the panel by USB-C, confirm the hardware and select **Connect & install**. This flashes the full ESP32-C3 image at offset 0x0, replacing the existing firmware and partition layout. Back up before installing. Only the specified monochrome panel is supported; the browser can identify the ESP32-C3 chip but cannot identify the exact ePaper display.
+
+If the Improv Wi-Fi setup dialog is offered, configure Wi-Fi there. Otherwise wait for the setup hotspot and use the setup procedure below. Improv and the display still require physical tests. Use the separate OTA binary only on an already-installed XIAO ePaper system.
+
+The GitHub Actions workflow builds the firmware, verifies the OTA slot and merged image, packages the flasher with the exact build's source and checksums, and publishes it from the `xiao-epaper` branch when GitHub Pages is configured to deploy from Actions. The upstream TFT flasher and its custom domain are not deployed.
+
 ## Build and flash
 
 Install Python and PlatformIO Core (or use the PlatformIO VS Code extension).
