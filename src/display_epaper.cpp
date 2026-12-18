@@ -20,6 +20,7 @@
 #include "hms_lookup.h"
 #include "tasmota.h"
 #include "epaper_refresh.h"
+#include "epaper_extras.h"
 
 namespace {
 // Seeed ESPHome/Arduino documentation: 800x480, UC8179, active-low BUSY.
@@ -39,6 +40,10 @@ struct Frame {
   uint8_t slot, rotation, progress;
   uint8_t stateId, errorCount;
   bool job, dual, drying;
+  bool clockEnabled, weatherEnabled, weatherValid, weatherDay;
+  char clock[6], meridiem[3];
+  int16_t outdoor;
+  epaper::Sky sky;
   int16_t nozzle, nozzleTarget, bed, bedTarget, chamber;
   int16_t fan;
   uint16_t minutes, layer, layers;
@@ -86,6 +91,28 @@ const char* status(const BambuState& s) {
   }
 }
 
+void snapshotExtras(Frame& f) {
+  const auto& settings = epaper::extrasSettings();
+  f.clockEnabled = settings.clock;
+  f.weatherEnabled = settings.weather;
+  if (f.clockEnabled) {
+    const time_t now = time(nullptr);
+    struct tm local;
+    if (now >= NTP_SYNCED_EPOCH && localtime_r(&now, &local)) {
+      local.tm_min = epaper::clockMinute(local.tm_min, settings.cadence);
+      strftime(f.clock, sizeof(f.clock), netSettings.use24h ? "%H:%M" : "%I:%M", &local);
+      if (!netSettings.use24h) strcpy(f.meridiem, local.tm_hour >= 12 ? "PM" : "AM");
+    } else strcpy(f.clock, "--:--");
+  }
+  if (f.weatherEnabled) {
+    const auto data = epaper::weatherSnapshot();
+    f.weatherValid = data.valid;
+    f.weatherDay = data.day;
+    f.outdoor = data.celsius;
+    f.sky = data.sky;
+  }
+}
+
 Frame snapshot() {
   Frame f;
   memset(&f, 0, sizeof(f));
@@ -116,6 +143,7 @@ Frame snapshot() {
   const PrinterSlot& p = printers[f.slot];
   const BambuState& s = p.state;
   copyText(f.printer, sizeof(f.printer), p.config.name[0] ? p.config.name : "Bambu Lab");
+  snapshotExtras(f);
   if (tasmotaPrinterOffForSlot(f.slot)) {
     f.page = Page::PoweredOff; f.mode = epaper::Mode::Offline; return f;
   }
@@ -189,6 +217,87 @@ void txt(int x, int y, int size, const char* s, int maxW, uint16_t ink=BLACK) {
   for (int i = 0; i < maxChars && i < int(len); ++i)
     panel.write(uint8_t(len > size_t(maxChars) && i >= maxChars-3 && maxChars >= 3 ? '.' : s[i]));
 }
+// Monochrome primitives keep icons legible without extra bitmaps/fonts.
+void sun(int x, int y, bool day) {
+  if (!day) {
+    panel.fillCircle(x,y,10,BLACK);
+    panel.fillCircle(x+5,y-4,9,WHITE);
+    return;
+  }
+  panel.drawCircle(x,y,8,BLACK);
+  panel.drawFastHLine(x-18,y,6,BLACK); panel.drawFastHLine(x+13,y,6,BLACK);
+  panel.drawFastVLine(x,y-18,6,BLACK); panel.drawFastVLine(x,y+13,6,BLACK);
+  panel.drawLine(x-13,y-13,x-9,y-9,BLACK); panel.drawLine(x+9,y+9,x+13,y+13,BLACK);
+  panel.drawLine(x+9,y-9,x+13,y-13,BLACK); panel.drawLine(x-13,y+13,x-9,y+9,BLACK);
+}
+void cloud(int x, int y) {
+  panel.fillCircle(x-10,y,9,BLACK);
+  panel.fillCircle(x+1,y-6,12,BLACK);
+  panel.fillCircle(x+12,y,9,BLACK);
+  panel.fillRect(x-10,y,23,10,BLACK);
+}
+void weatherIcon(int x, int y, const Frame& f) {
+  using epaper::Sky;
+  if (!f.weatherValid) { txt(x-6,y-12,3,"?",24); return; }
+  switch (f.sky) {
+    case Sky::Clear: sun(x,y,f.weatherDay); break;
+    case Sky::PartlyCloudy: sun(x-9,y-9,f.weatherDay); cloud(x+6,y+6); break;
+    case Sky::Cloudy: cloud(x,y); break;
+    case Sky::Fog:
+      cloud(x,y-8);
+      for (int i=0;i<3;++i) panel.fillRect(x-18+(i%2)*4,y+5+i*5,32,2,BLACK);
+      break;
+    case Sky::Rain:
+      cloud(x,y-10);
+      for (int i=-12;i<=12;i+=12) panel.drawLine(x+i+3,y+4,x+i,y+13,BLACK);
+      break;
+    case Sky::Snow:
+      cloud(x,y-10);
+      for (int i=-12;i<=12;i+=12) {
+        panel.drawFastHLine(x+i-3,y+11,7,BLACK);
+        panel.drawFastVLine(x+i,y+8,7,BLACK);
+        panel.drawLine(x+i-2,y+9,x+i+2,y+13,BLACK);
+        panel.drawLine(x+i+2,y+9,x+i-2,y+13,BLACK);
+      }
+      break;
+    case Sky::Thunder:
+      cloud(x,y-10);
+      panel.fillTriangle(x+2,y-1,x-9,y+11,x+2,y+11,BLACK);
+      panel.fillTriangle(x-2,y+9,x+9,y+9,x-4,y+23,BLACK);
+      break;
+    default: break;
+  }
+}
+// Keep the original layout if opted out of both extras. Otherwise the printer
+// name and status are stacked at left, the two independent widgets at right.
+void extrasHeader(const Frame& f, const char* name, const char* state) {
+  if (!f.clockEnabled && !f.weatherEnabled) {
+    txt(24,17,3,name,state ? 480 : 752);
+    if (state) { panel.fillRect(536,8,240,42,BLACK); txt(548,20,2,state,218,WHITE); }
+    return;
+  }
+  const int first = f.clockEnabled && f.weatherEnabled ? 430 : (f.weatherEnabled ? 608 : 592);
+  txt(24,state ? 4 : 17,3,name,first-42);
+  if (state) {
+    panel.fillRect(24,31, min(324,first-36),22,BLACK);
+    txt(32,34,2,state,min(308,first-52),WHITE);
+  }
+  if (f.clockEnabled) {
+    const int x = f.weatherEnabled ? 444 : 610;
+    txt(x,8,5,f.clock,150);
+    if (f.meridiem[0]) txt(x+122,43,1,f.meridiem,24);
+  }
+  if (f.weatherEnabled) {
+    if (f.clockEnabled) panel.drawFastVLine(608,7,44,BLACK);
+    weatherIcon(644,25,f);
+    char temp[12];
+    if (f.weatherValid) snprintf(temp,sizeof(temp),"%d C",int(f.outdoor));
+    else strcpy(temp,"-- C");
+    txt(674,6,strlen(temp)>5 ? 2 : 3,temp,102);
+    txt(674,39,1,epaper::skyLabel(f.weatherValid ? f.sky : epaper::Sky::Unknown),102);
+  }
+}
+
 void tempCard(int x, const char* label, int value, int target, bool pct=false) {
   char buf[32];
   panel.drawRect(x, 224, 181, 86, BLACK);
@@ -202,7 +311,8 @@ void tempCard(int x, const char* label, int value, int target, bool pct=false) {
   }
 }
 void message(const char* title, const char* sub, const char* extra, const Frame& f) {
-  txt(24, 23, 3, "BambuHelper / ePaper", 752);
+  if (f.clockEnabled || f.weatherEnabled) extrasHeader(f,"BambuHelper",nullptr);
+  else txt(24, 23, 3, "BambuHelper / ePaper", 752);
   panel.drawFastHLine(24, 60, 752, BLACK);
   txt(24, 115, 4, title, 752);
   txt(24, 182, 2, sub, 752);
@@ -212,6 +322,7 @@ void message(const char* title, const char* sub, const char* extra, const Frame&
     txt(24, 290, 3, uri, 752);
   }
   txt(24, 452, 2, "Seeed XIAO 7.5-inch / Experimental firmware", 752);
+  if (f.weatherEnabled) txt(628,452,1,"Open-Meteo.com",148);
 }
 
 void draw(const Frame& f, const char* renderedAt) {
@@ -239,9 +350,7 @@ void draw(const Frame& f, const char* renderedAt) {
       txt(24, 285, 8, f.pin, 752); return;
     case Page::Dashboard: break;
   }
-  txt(24, 17, 3, f.printer, 480);
-  panel.fillRect(536, 8, 240, 42, BLACK);
-  txt(548, 20, 2, f.status, 218, WHITE);
+  extrasHeader(f,f.printer,f.status);
   panel.drawFastHLine(24, 57, 752, BLACK);
   txt(24, 69, 2, f.jobName[0] ? f.jobName : (f.drying ? "AMS drying" : "Printer status"), 752);
   char buf[96];
@@ -285,11 +394,13 @@ void draw(const Frame& f, const char* renderedAt) {
     txt(24, 443, 1, f.errorText[0] ? f.errorText : "Open portal for error details", 752);
   } else txt(24, 425, 2, "MQTT connected", 400);
   snprintf(buf, sizeof(buf), "Updated %s  /  http://%s", renderedAt, f.ip);
-  txt(24, 462, 1, buf, 752);
+  txt(24, 462, 1, buf, f.weatherEnabled ? 595 : 752);
+  if (f.weatherEnabled) txt(628,462,1,"Open-Meteo.com",148);
 }
 } // namespace
 
 void initDisplay() {
+  epaper::extrasBegin();
   SPI.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS);
   panel.init(115200, true, 10, false);
   updateDisplay();
@@ -299,9 +410,14 @@ void updateDisplay() {
   static uint32_t lastCheck=0;
   if (refresh.drawn && now-lastCheck < 250) return;
   lastCheck=now;
+  epaper::extrasTick(isWiFiConnected() && !isAPMode() && screen != SCREEN_SPLASH);
   const Frame f=snapshot();
   const bool changed=memcmp(&f,&previous,sizeof(f))!=0;
-  const bool urgent=f.page!=previous.page || f.slot!=previous.slot ||
+  const bool extrasChanged = f.clockEnabled != previous.clockEnabled ||
+      f.weatherEnabled != previous.weatherEnabled || f.weatherValid != previous.weatherValid ||
+      f.weatherDay != previous.weatherDay || f.sky != previous.sky || f.outdoor != previous.outdoor ||
+      strcmp(f.clock,previous.clock)!=0 || strcmp(f.meridiem,previous.meridiem)!=0;
+  const bool urgent=extrasChanged || f.page!=previous.page || f.slot!=previous.slot ||
       f.stateId!=previous.stateId || strcmp(f.status, previous.status)!=0 || f.error!=previous.error || f.hmsAttr!=previous.hmsAttr ||
       f.hmsCode!=previous.hmsCode || f.errorCount!=previous.errorCount ||
       strcmp(f.pin,previous.pin)!=0 || f.rotation!=previous.rotation;

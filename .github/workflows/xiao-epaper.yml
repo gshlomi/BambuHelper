@@ -3,15 +3,7 @@ on:
   push:
     branches: [main, xiao-epaper]
   pull_request:
-    paths:
-      - 'boards/xiao_epaper_75.ini'
-      - 'src/**'
-      - 'include/**'
-      - 'web/**'
-      - 'test/native_epaper/**'
-      - 'flasher/**'
-      - 'tools/build_xiao_flasher.py'
-      - '.github/workflows/xiao-epaper.yml'
+    branches: [xiao-epaper]
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,6 +24,10 @@ jobs:
         run: |
           g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/native_epaper/test_refresh.cpp -o /tmp/epaper-test
           /tmp/epaper-test
+      - name: Weather and dashboard clock test
+        run: |
+          g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/native_epaper/test_weather.cpp -o /tmp/epaper-weather-test
+          /tmp/epaper-weather-test
       - name: Portal and flasher JS syntax
         run: |
           node --check web/app.js

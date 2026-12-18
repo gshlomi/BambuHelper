@@ -52,6 +52,7 @@ function loadSection(id){
     try { history.replaceState(null, '', '#' + id); } catch(e){}
   }
   startPolling(id);
+  if (id === 'clock' && document.documentElement.dataset.board === 'xiao_epaper_75') loadEpaperExtras();
 }
 if (document.documentElement.dataset.board === 'xiao_epaper_75') {
   var rotateInterval = document.getElementById('rotinterval');
@@ -2097,6 +2098,57 @@ fetch('/api/timezones').then(function(r){return r.json();}).then(function(d){
     sel.appendChild(o);
   }
 }).catch(function(e){console.warn('tz load:',e);});
+
+/* ============ XIAO dashboard extras (separate NVS settings) ============ */
+var epExtrasLoaded = false;
+var epExtrasLoading = false;
+function epField(id){ return document.getElementById('ep-' + id); }
+function loadEpaperExtras(){
+  if (epExtrasLoaded || epExtrasLoading) return;
+  epExtrasLoading = true;
+  fetch('/api/epaper/extras', {cache:'no-store'}).then(function(r){
+    if (!r.ok) throw new Error('Load failed');
+    return r.json();
+  }).then(function(d){
+    epField('clock').checked = d.clock;
+    epField('cadence').value = String(d.cadence);
+    epField('weather').checked = d.weather;
+    epField('lat').value = d.latitude == null ? '' : d.latitude;
+    epField('lon').value = d.longitude == null ? '' : d.longitude;
+    epExtrasLoaded = true;
+    epField('save').disabled = false;
+    epField('extras-status').textContent = '';
+  }).catch(function(){
+    epField('extras-status').textContent = 'Could not load settings. Reopen Clock to retry.';
+  }).finally(function(){ epExtrasLoading = false; });
+}
+function saveEpaperExtras(){
+  if (!epExtrasLoaded) return;
+  var lat = epField('lat').value.trim(), lon = epField('lon').value.trim();
+  var weather = epField('weather').checked;
+  if ((weather || lat || lon) && (!lat || !lon || !Number.isFinite(Number(lat)) ||
+      !Number.isFinite(Number(lon)) || Math.abs(Number(lat)) > 90 || Math.abs(Number(lon)) > 180)){
+    epField('extras-status').textContent = 'Enter valid latitude and longitude.';
+    return;
+  }
+  var p = new URLSearchParams();
+  p.set('clock', epField('clock').checked ? '1' : '0');
+  p.set('cadence', epField('cadence').value);
+  p.set('weather', weather ? '1' : '0');
+  p.set('latitude', lat);
+  p.set('longitude', lon);
+  var clean = dirtySnap('saveEpaperExtras');
+  epField('save').disabled = true;
+  epField('extras-status').textContent = 'Saving...';
+  fetch('/api/epaper/extras', {method:'POST',body:p}).then(function(r){
+    if (!r.ok) return r.text().then(function(message){ throw new Error(message); });
+    clean();
+    epField('extras-status').textContent = 'Settings saved.';
+    showToast('Dashboard settings saved!');
+  }).catch(function(e){
+    epField('extras-status').textContent = e.message || 'Save failed.';
+  }).finally(function(){ epField('save').disabled = false; });
+}
 
 /* ============ Boot ============ */
 /* Theme already applied by the inline <head> script before first paint;
