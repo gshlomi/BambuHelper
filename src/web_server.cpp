@@ -25,6 +25,7 @@
 #include "hms_lookup.h"
 #include "portal_auth.h"
 #include "touch_zones.h"
+#include "epaper_extras.h"
 #include <WebServer.h>
 #include <ArduinoJson.h>
 #include <Update.h>
@@ -2864,6 +2865,58 @@ static void __attribute__((noinline)) onGU(const char* uri, HTTPMethod m, RouteF
   server.on(uri, m, [fn]() { if (portalAuthGuard()) fn(); }, [up]() { if (portalAuthOk()) up(); });
 }
 
+#if defined(BOARD_IS_XIAO_EPAPER)
+static void handleEpaperExtras() {
+  const auto& settings = epaper::extrasSettings();
+  JsonDocument doc;
+  doc["clock"] = bool(settings.clock);
+  doc["cadence"] = settings.cadence;
+  doc["weather"] = bool(settings.weather);
+  if (epaper::validCoordinates(settings.latitude, settings.longitude)) {
+    doc["latitude"] = settings.latitude;
+    doc["longitude"] = settings.longitude;
+  }
+  String json;
+  serializeJson(doc, json);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", json);
+}
+static bool parseEpaperCoordinate(String value, float& out) {
+  value.trim();
+  if (value.isEmpty()) return false;
+  char* end = nullptr;
+  out = strtof(value.c_str(), &end);
+  return end != value.c_str() && *end == 0 && isfinite(out);
+}
+static void handleSaveEpaperExtras() {
+  epaper::ExtrasSettings next;
+  const String clock = server.arg("clock"), weather = server.arg("weather");
+  const String cadence = server.arg("cadence");
+  if ((clock != "0" && clock != "1") || (weather != "0" && weather != "1") ||
+      (cadence != "1" && cadence != "5")) {
+    server.send(400, "text/plain", "Invalid dashboard options");
+    return;
+  }
+  next.clock = clock == "1";
+  next.weather = weather == "1";
+  next.cadence = cadence == "5" ? 5 : 1;
+  const String lat = server.arg("latitude"), lon = server.arg("longitude");
+  if (next.weather || !lat.isEmpty() || !lon.isEmpty()) {
+    if (!parseEpaperCoordinate(lat,next.latitude) || !parseEpaperCoordinate(lon,next.longitude) ||
+        !epaper::validCoordinates(next.latitude,next.longitude)) {
+      server.send(400, "text/plain", "Enter valid latitude (-90 to 90) and longitude (-180 to 180)");
+      return;
+    }
+  }
+  if (!epaper::extrasSave(next)) {
+    server.send(500, "text/plain", "Unable to save dashboard settings");
+    return;
+  }
+  markFrameDirty();
+  server.send(200, "text/plain", "OK");
+}
+#endif
+
 void initWebServer() {
   portalAuthInit();
   portalAuthRegisterRoutes();
@@ -2895,6 +2948,10 @@ void initWebServer() {
   onG("/brightness", HTTP_GET, handleBrightnessPreview);
   server.on("/status", HTTP_GET, handleStatus);
   onG("/api/timezones", HTTP_GET, handleTimezones);
+#if defined(BOARD_IS_XIAO_EPAPER)
+  onG("/api/epaper/extras", HTTP_GET, handleEpaperExtras);
+  onG("/api/epaper/extras", HTTP_POST, handleSaveEpaperExtras);
+#endif
   onG("/reset", HTTP_GET, handleReset);
   onG("/reboot", HTTP_POST, handleReboot);
   onG("/debug", HTTP_GET, handleDebug);
