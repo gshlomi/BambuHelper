@@ -9,14 +9,13 @@ This is an additive hardware port of [Keralots/BambuHelper](https://github.com/K
 Install Python and PlatformIO Core (or use the PlatformIO VS Code extension).
 
 ```sh
-git clone https://github.com/Keralots/BambuHelper.git
+git clone --branch xiao-epaper https://github.com/gshlomi/BambuHelper.git
 cd BambuHelper
-git checkout 604463d552a7cfe0ffd1f482abb04338dc804550
-# Apply the supplied patch, if you are not already using the ePaper branch:
-git apply BambuHelper-xiao-epaper.patch
 python -m pip install platformio==6.1.19
 python -m platformio run -e xiao_epaper_75
 ```
+
+The `xiao-epaper` branch already contains the port; no patch is required. If using the standalone patch instead, apply it to the upstream commit listed above.
 
 Connect via USB-C with a **data** cable. Back up existing panel configuration/firmware before replacing it. The first USB flash installs BambuHelper's 4 MB dual-slot partition layout. If PlatformIO cannot detect the board, hold the XIAO BOOT button while connecting USB (Seeed's documented download mode), then select the correct serial port.
 
