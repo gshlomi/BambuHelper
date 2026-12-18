@@ -552,3 +552,16 @@ html[data-theme="dark"] .topbar::after { opacity: 0.5; }
 .card.go-off:not(.go-open) { opacity: 1; }
 .card.go-off:not(.go-open) > .card-head > div { opacity: 0.55; }
 .card.go-off:not(.go-open) .card-head > .btn:not(.go-toggle) { display: none; }
+
+/* XIAO ePaper: retain shared form inputs for existing save handlers, but do not
+   offer unsupported TFT controls or external GPIO features. */
+.epaper-only { display: none; }
+html[data-board="xiao_epaper_75"] .epaper-only { display: block; }
+html[data-board="xiao_epaper_75"] .tft-only,
+html[data-board="xiao_epaper_75"] #sec-printer [data-gauges-only="fold"],
+html[data-board="xiao_epaper_75"] #gestCard,
+html[data-board="xiao_epaper_75"] #gestOff,
+html[data-board="xiao_epaper_75"] [data-section="printscreen"],
+html[data-board="xiao_epaper_75"] [data-section="afterprint"],
+html[data-board="xiao_epaper_75"] [data-section="colors"],
+html[data-board="xiao_epaper_75"] [data-section="hardware"] { display: none !important; }

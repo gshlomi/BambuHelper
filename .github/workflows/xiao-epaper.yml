@@ -1,0 +1,52 @@
+name: XIAO ePaper
+on:
+  push:
+    branches: [main, xiao-epaper]
+  pull_request:
+    paths:
+      - 'boards/xiao_epaper_75.ini'
+      - 'src/**'
+      - 'include/**'
+      - 'web/**'
+      - 'test/native_epaper/**'
+      - '.github/workflows/xiao-epaper.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install platformio==6.1.19
+      - name: Refresh policy test
+        run: |
+          g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/native_epaper/test_refresh.cpp -o /tmp/epaper-test
+          /tmp/epaper-test
+      - name: Portal JS syntax
+        run: node --check web/app.js
+      - name: Build XIAO ESP32-C3
+        run: pio run -e xiao_epaper_75
+      - name: Verify OTA slot size
+        run: python -c "from pathlib import Path; p=Path('.pio/build/xiao_epaper_75/firmware.bin'); assert p.stat().st_size <= 0x1c0000, 'Firmware exceeds OTA slot'"
+      - name: Create merged first-flash image
+        run: |
+          b=.pio/build/xiao_epaper_75
+          python ~/.platformio/packages/tool-esptoolpy/esptool.py --chip esp32c3 merge_bin -o "$b/BambuHelper-xiao_epaper_75-Full.bin" \
+            0x0 "$b/bootloader.bin" 0x8000 "$b/partitions.bin" \
+            0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 0x10000 "$b/firmware.bin"
+          cp "$b/firmware.bin" "$b/BambuHelper-xiao_epaper_75-OTA.bin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiao-epaper-75
+          path: |
+            .pio/build/xiao_epaper_75/BambuHelper-xiao_epaper_75-Full.bin
+            .pio/build/xiao_epaper_75/BambuHelper-xiao_epaper_75-OTA.bin
+            XIAO-EPAPER.md
+            LICENSE
+            licenses/GxEPD2-GPL-3.0.txt
+          if-no-files-found: error

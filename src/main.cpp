@@ -123,6 +123,10 @@ static bool isSleepStickyScreen(ScreenState state) {
 }
 
 static void transitionToClockOrOff() {
+#if defined(BOARD_IS_XIAO_EPAPER)
+  // The unlit panel consumes no backlight power; preserve the status dashboard.
+  return;
+#endif
   if (dpSettings.keepDisplayOn) return;  // screensaver disabled - never sleep
   manualClock = false;                   // an ordinary screensaver from here on
   setClockFullBright(false);             // manual clock handed over: dim it
@@ -1510,6 +1514,10 @@ static void handleDisplaySleepTimeouts() {
 }
 
 static void handleConnectingScreenRecovery() {
+#if defined(BOARD_IS_XIAO_EPAPER)
+  // Never replace a disconnected/status screen with a TFT screensaver.
+  return;
+#endif
   // Stuck-state timeout: recover if stuck in a connecting screen too long.
   // Skipped when the screensaver is disabled (#180): the clock is off-limits
   // then, and IDLE only bounces straight back here on the next loop.

@@ -2,7 +2,11 @@
 #define DISPLAY_EDGE_GLOW_H
 
 #include <Arduino.h>
+#if defined(BOARD_IS_XIAO_EPAPER)
+namespace lgfx { inline namespace v1 { class LovyanGFX; } }
+#else
 #include <LovyanGFX.hpp>
+#endif
 
 // Edge glow: animated border light announcing print complete, print failed, or
 // a printer error. The controller latches per-slot events from the edge

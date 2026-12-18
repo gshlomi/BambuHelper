@@ -20,8 +20,13 @@
 //  Display
 // =============================================================================
 #include "layout.h"
+#if defined(BOARD_IS_XIAO_EPAPER)
+#define SCREEN_W        800
+#define SCREEN_H        480
+#else
 #define SCREEN_W        LY_W
 #define SCREEN_H        LY_H
+#endif
 #ifndef BACKLIGHT_PIN
 #define BACKLIGHT_PIN   TFT_BL  // TFT_eSPI: set via -D TFT_BL=N; LovyanGFX: set via -D BACKLIGHT_PIN=N
 #endif
@@ -477,7 +482,11 @@
 //  Display rotation (multi-printer)
 // =============================================================================
 #define ROTATE_INTERVAL_MS    60000   // default auto-rotate: 1 min
+#if defined(BOARD_IS_XIAO_EPAPER)
+#define ROTATE_MIN_MS         30000   // reduce refreshes when cycling printers
+#else
 #define ROTATE_MIN_MS         10000   // min allowed interval (10s)
+#endif
 #define ROTATE_MAX_MS         600000  // max allowed interval (10 min)
 
 // =============================================================================
@@ -501,7 +510,7 @@
 // =============================================================================
 //  Physical button
 // =============================================================================
-#if defined(BOARD_IS_DIY) || defined(BOARD_IS_FNK0104S)
+#if defined(BOARD_IS_DIY) || defined(BOARD_IS_FNK0104S) || defined(BOARD_IS_XIAO_EPAPER)
 #define BUTTON_DEFAULT_PIN    0       // no physical button assumed; user configures in web UI
 #elif defined(DISPLAY_240x320)
 #define BUTTON_DEFAULT_PIN    0       // CYD: GPIO4 is RGB LED, not usable
@@ -559,7 +568,7 @@
 // =============================================================================
 //  Buzzer (optional passive buzzer)
 // =============================================================================
-#if defined(BOARD_IS_DIY) || defined(BOARD_IS_FNK0104S)
+#if defined(BOARD_IS_DIY) || defined(BOARD_IS_FNK0104S) || defined(BOARD_IS_XIAO_EPAPER)
 // No buzzer assumed on this board profile; GPIO assignments remain available
 // for the display, touch controller and future peripherals.
 #define BUZZER_DEFAULT_PIN    0

@@ -27,6 +27,8 @@ var SECTION_LABELS = {
 };
 var currentSection = null;
 function loadSection(id){
+  if (document.documentElement.dataset.board === 'xiao_epaper_75' &&
+      ['printscreen','afterprint','colors','hardware'].indexOf(id) !== -1) id = 'display';
   if (id === currentSection) return;
   var sections = document.querySelectorAll('.section');
   for (var i = 0; i < sections.length; i++) {
@@ -50,6 +52,18 @@ function loadSection(id){
     try { history.replaceState(null, '', '#' + id); } catch(e){}
   }
   startPolling(id);
+}
+if (document.documentElement.dataset.board === 'xiao_epaper_75') {
+  var rotateInterval = document.getElementById('rotinterval');
+  if (rotateInterval) rotateInterval.min = '30';
+  var orientationSelect = document.getElementById('rotation');
+  if (orientationSelect) {
+    if (orientationSelect.value !== '2') orientationSelect.value = '0';
+    for (var i = 0; i < orientationSelect.options.length; i++) {
+      if (orientationSelect.options[i].value === '1' || orientationSelect.options[i].value === '3')
+        orientationSelect.options[i].disabled = true;
+    }
+  }
 }
 var navBtns = document.querySelectorAll('.nav-item');
 for (var b = 0; b < navBtns.length; b++){
@@ -1224,7 +1238,9 @@ function applyDisplay(){
   p.append('nend', document.getElementById('nend').value);
   p.append('nbright', document.getElementById('nbright').value);
   p.append('ssbright', document.getElementById('ssbright').value);
-  p.append('rotation', document.getElementById('rotation').value);
+  var orientation = document.getElementById('rotation').value;
+  if (document.documentElement.dataset.board === 'xiao_epaper_75' && orientation !== '2') orientation = '0';
+  p.append('rotation', orientation);
   var ap = document.getElementById('afterprint').value;
   if (document.getElementById('keepon').checked) p.append('keepon', '1');
   p.append('fmins', ap === 'custom' ? document.getElementById('fmins').value : ap);

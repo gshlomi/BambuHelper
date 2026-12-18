@@ -142,6 +142,11 @@ bool isLedPinAllowed(uint8_t pin) {
 // Static per-board reservations only (display bus, touch, flash/PSRAM, USB...).
 // Also vets the portal backlight pin, which must not see the dynamic checks above.
 bool isBoardPinFree(uint8_t pin) {
+#if defined(BOARD_IS_XIAO_EPAPER)
+  // No external peripherals are supported on the enclosed panel.
+  (void)pin;
+  return false;
+#endif
   if (pin == 0) return false;
 
 #if defined(BOARD_IS_DIY)

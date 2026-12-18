@@ -36,6 +36,12 @@ static inline void latchLatePress(const TouchPoll&) {}
 #endif
 
 void sanitizeButtonPin() {
+#if defined(BOARD_IS_XIAO_EPAPER)
+  // The enclosed panel has no supported user-input GPIO. Protect its display bus.
+  buttonType = BTN_DISABLED;
+  buttonPin = 0;
+  return;
+#endif
   // Only the GPIO-backed button types use buttonPin. Touchscreen talks over
   // a bus defined elsewhere and has no single pin to conflict.
   if (buttonType != BTN_PUSH && buttonType != BTN_TOUCH) return;

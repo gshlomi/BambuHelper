@@ -1,5 +1,7 @@
 # BambuHelper
 
+> **Experimental XIAO ePaper port:** See [XIAO-EPAPER.md](XIAO-EPAPER.md) for the Seeed Studio 7.5-inch 800×480 panel, build target `xiao_epaper_75`, setup and hardware validation. Use USB/PlatformIO for first flash; the upstream TFT web flasher is not compatible.
+
 Dedicated Bambu Lab printer monitor built with ESP32-S3 Super Mini and a 1.54" 240x240 color TFT display (ST7789).
 
 Connects to your printer via MQTT over TLS and displays a real-time dashboard with arc gauges, animations, live stats, and optional buzzer notifications.

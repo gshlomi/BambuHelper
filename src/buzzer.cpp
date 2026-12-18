@@ -5,6 +5,12 @@
 #include <time.h>
 
 void sanitizeBuzzerPin() {
+#if defined(BOARD_IS_XIAO_EPAPER)
+  // GPIO3 is ePaper CS, not the usual C3 buzzer pin. Reject imported pin settings.
+  buzzerSettings.enabled = false;
+  buzzerSettings.pin = 0;
+  return;
+#endif
 #if BUZZER_BACKEND_TCA9554
   // The buzzer is an expander bit here, so there is no pin to validate - and a
   // stale NVS value from another board must never be driven as a GPIO.

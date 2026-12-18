@@ -1,7 +1,13 @@
 #ifndef DISPLAY_UI_H
 #define DISPLAY_UI_H
 
+#if defined(BOARD_IS_XIAO_EPAPER)
+#include <Arduino.h>
+// Shared API uses opaque TFT types; the ePaper build never instantiates them.
+namespace lgfx { inline namespace v1 { class LovyanGFX; class LGFX_Device; } }
+#else
 #include <LovyanGFX.hpp>
+#endif
 #include "config.h"   // HAS_HMS_UI, so the error-screen stub can fold away
 
 // Forward-declare the panel type so callers can use the pointer without
