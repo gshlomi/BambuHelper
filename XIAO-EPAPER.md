@@ -1,6 +1,6 @@
 # BambuHelper — XIAO 7.5-inch ePaper (experimental)
 
-This is an additive hardware port of [Keralots/BambuHelper](https://github.com/Keralots/BambuHelper), based on upstream v3.9.5, commit `604463d552a7cfe0ffd1f482abb04338dc804550`. The upstream MIT license and attribution are unchanged. The ePaper target links GxEPD2 1.6.4 (GPLv3), so distribute its linked firmware with the applicable GPLv3 notice and corresponding source; see [the driver license](licenses/GxEPD2-GPL-3.0.txt). The original TFT builds do not link GxEPD2.
+This is an additive hardware port of [Keralots/BambuHelper](https://github.com/Keralots/BambuHelper), based on upstream [v3.9.6](https://github.com/Keralots/BambuHelper/releases/tag/v3.9.6), commit `b37a68f9eb1bfa843251e1fdb739aa3a46327662`. The upstream MIT license and attribution are unchanged. The ePaper target links GxEPD2 1.6.4 (GPLv3), so distribute its linked firmware with the applicable GPLv3 notice and corresponding source; see [the driver license](licenses/GxEPD2-GPL-3.0.txt). The original TFT builds do not link GxEPD2.
 
 **Target:** Seeed Studio XIAO 7.5-inch ePaper Panel, SKU 114993635, integrated XIAO ESP32-C3, 800×480 black/white UC8179 display. Not the color ePaper or reTerminal products. The driver uses the GxEPD2 GDEW075T7-compatible UC8179 implementation; the controller and wiring are documented, but the exact glass/LUT compatibility needs a real panel test.
 
@@ -43,10 +43,14 @@ Example, using esptool 4.9.0 (replace COM5 with your serial port):
 
 ```sh
 python -m pip install esptool==4.9.0
-python -m esptool --chip esp32c3 --port COM5 write_flash 0x0 BambuHelper-xiao_epaper_75-v3.9.5-exp1-Full.bin
+python -m esptool --chip esp32c3 --port COM5 write_flash 0x0 BambuHelper-xiao_epaper_75-Full.bin
 ```
 
 Do not flash this image to another screen variant.
+
+## Upgrading from the earlier XIAO build
+
+For an existing XIAO installation with this partition layout, use the device portal to upload **BambuHelper-xiao_epaper_75-OTA.bin**. The dedicated dashboard clock and weather feature is removed in this version. The original last-refresh timestamp still uses the configured timezone. Firmware no longer reads or sends the previously entered weather coordinates. An OTA update leaves old settings in flash, including any previously saved coordinates.
 
 ## First setup
 

@@ -739,6 +739,7 @@ void loadSettings() {
   strlcpy(netSettings.subnet, prefs.getString("net_sn", "255.255.255.0").c_str(), sizeof(netSettings.subnet));
   strlcpy(netSettings.dns, prefs.getString("net_dns", "").c_str(), sizeof(netSettings.dns));
   netSettings.showIPAtStartup = prefs.getBool("net_showip", true);
+  netSettings.betaUpdates = prefs.getBool("net_beta", false);
   netSettings.mdnsEnabled = prefs.getBool("net_mdns", false);
   // Sanitize on load too: a bad value from an older build or corrupted NVS must
   // never reach %MDNS_HOST% raw.
@@ -804,7 +805,7 @@ void loadSettings() {
   rotState.lastRotateMs = 0;
 
   // Button settings
-#if defined(USE_CST816) || defined(USE_CST328) || defined(USE_XPT2046) || defined(USE_FT5X06) || defined(USE_FT6336) || defined(USE_AXS_TOUCH) || defined(USE_ST77922_TOUCH) || defined(USE_GT911) || defined(USE_CST92XX) || defined(TOUCH_CS)
+#if defined(USE_CST816) || defined(USE_CST328) || defined(USE_XPT2046) || defined(USE_FT5X06) || defined(USE_FT6336) || defined(USE_AXS_TOUCH) || defined(USE_ST77922_TOUCH) || defined(USE_GT911) || defined(USE_CST92XX) || defined(USE_STOPWATCH_TOUCH) || defined(TOUCH_CS)
   buttonType = (ButtonType)prefs.getUChar("btn_type", BTN_TOUCHSCREEN);
 #else
   buttonType = (ButtonType)prefs.getUChar("btn_type", BTN_DISABLED);
@@ -1080,6 +1081,7 @@ void saveSettings() {
   prefs.putString("net_sn", netSettings.subnet);
   prefs.putString("net_dns", netSettings.dns);
   prefs.putBool("net_showip", netSettings.showIPAtStartup);
+  prefs.putBool("net_beta", netSettings.betaUpdates);
   prefs.putBool("net_mdns", netSettings.mdnsEnabled);
   prefs.putString("net_host", netSettings.hostname);
   prefs.putString("net_tzstr", netSettings.timezoneStr);
