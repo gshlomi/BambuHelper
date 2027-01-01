@@ -25,14 +25,13 @@
 #include "hms_lookup.h"
 #include "portal_auth.h"
 #include "touch_zones.h"
-#include "epaper_extras.h"
 #include <WebServer.h>
 #include <ArduinoJson.h>
 #include <Update.h>
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #ifdef ENABLE_OTA_AUTO
-#include <HTTPUpdate.h>
+#include "fw_install.h"
 #include <WiFiClientSecure.h>
 extern const uint8_t rootca_crt_bundle_start[] asm("_binary_x509_crt_bundle_start");
 #endif
@@ -44,10 +43,11 @@ WebServer server(80);
 // ---------------------------------------------------------------------------
 //  Deferred restart — avoids blocking delay() before ESP.restart()
 // ---------------------------------------------------------------------------
-static unsigned long pendingRestartAt = 0;
+static volatile unsigned long pendingRestartAt = 0;   // 0 = none; also set by the update task
 
 static void scheduleRestart(unsigned long delayMs = 1000) {
-  pendingRestartAt = millis() + delayMs;
+  const unsigned long at = millis() + delayMs;
+  pendingRestartAt = at ? at : 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -296,6 +296,7 @@ static void handleSavePrinter() {
     // Save token if provided
     if (server.hasArg("token") && server.arg("token").length() > 0) {
       tokenStoreFailed = !saveCloudToken(server.arg("token").c_str());
+      if (!tokenStoreFailed) mqttTokenChanged();
     }
     // Extract userId from stored token
     char tokenBuf[1200];
@@ -623,10 +624,7 @@ static void handleTimezones() {
 }
 
 static void handleReset() {
-  server.send(200, "text/html",
-    "<html><body style='background:#0D1117;color:#E6EDF3;text-align:center;padding-top:80px;font-family:sans-serif'>"
-    "<h2 style='color:#F85149'>Factory Reset</h2>"
-    "<p>Restarting...</p></body></html>");
+  server.send(200, "application/json", "{\"status\":\"ok\"}");
   portalAuthFactoryReset();
   resetSettings();  // clears NVS and calls ESP.restart()
 }
@@ -662,6 +660,8 @@ static void handleDebug() {
     p["name"] = printers[i].config.name;
     p["connected"] = st.connected;
     p["attempts"] = d.attempts;
+    p["fails"] = d.fails;
+    if (d.retryDelayMs) p["retry_s"] = d.retryDelayMs / 1000;
     p["probes"] = d.probes;
     p["messages"] = d.messagesRx;
     p["last_rc"] = d.lastRc;
@@ -933,6 +933,7 @@ static void handleToggleSetting() {
   else if (key == "rotsplitf") rotState.splitForce = on;
   else if (key == "clkhd")     dispSettings.hideClockDate = on;
   else if (key == "showip")    netSettings.showIPAtStartup = on;
+  else if (key == "fwbeta")    netSettings.betaUpdates = on;
 #ifdef BOARD_LOW_RAM
   else if (key == "dualp")   dualPrinterUnsafe = on;
 #endif
@@ -1118,6 +1119,7 @@ static void refreshCloudUserIds() {
     }
   }
   saveSettings();
+  mqttTokenChanged();
 }
 
 static const char* cloudLoginStateName() {
@@ -1922,6 +1924,7 @@ static void handleSettingsExport() {
   net["timezoneIndex"] = netSettings.timezoneIndex;
   net["timezoneStr"] = netSettings.timezoneStr;
   net["use24h"] = netSettings.use24h;
+  net["betaUpdates"] = netSettings.betaUpdates;
   net["dateFormat"] = netSettings.dateFormat;
   net["mdnsEnabled"] = netSettings.mdnsEnabled;
   net["hostname"] = netSettings.hostname;
@@ -2030,29 +2033,31 @@ static const char REPARTITION_HINT[] =
 // cannot host the TLS userId extraction initBambuMqtt() may perform.
 static volatile bool otaMqttReinitPending = false;
 
-// Auto-update (device-initiated, HTTPUpdate from GitHub releases)
+// Online update (the device downloads a GitHub release itself, fw_install.cpp)
 #ifdef ENABLE_OTA_AUTO
 static volatile bool otaAutoInProgress = false;
 static volatile int  otaAutoProgress   = 0;
-static String        otaAutoStatus     = "";
 
-static bool isExpectedOtaAssetUrl(const String& url) {
-  if (url.length() == 0) return false;
-  if (!url.startsWith("https://github.com/") &&
-      !url.startsWith("https://objects.githubusercontent.com/") &&
-      !url.startsWith("https://release-assets.githubusercontent.com/")) {
-    return false;
-  }
-
-  int q = url.indexOf('?');
-  String clean = q >= 0 ? url.substring(0, q) : url;
-  int slash = clean.lastIndexOf('/');
-  String file = slash >= 0 ? clean.substring(slash + 1) : clean;
-
-  String prefix = "BambuHelper-" BOARD_VARIANT "-";
-  return file.startsWith(prefix) && file.endsWith("-ota.bin");
+// Written by the update task, read by the loop: copied under a lock, a String
+// could be reallocated under the reader.
+static char          otaAutoStatus[320] = "";
+static portMUX_TYPE  otaAutoStatusMux   = portMUX_INITIALIZER_UNLOCKED;
+static void setOtaAutoStatus(const char* text) {
+  portENTER_CRITICAL(&otaAutoStatusMux);
+  strlcpy(otaAutoStatus, text, sizeof(otaAutoStatus));
+  portEXIT_CRITICAL(&otaAutoStatusMux);
 }
 #endif
+
+static bool otaUploadDone = false;   // this upload arrived whole and is activated
+
+// An update is being written, or a finished one waits for its restart.
+static bool otaBusy() {
+#ifdef ENABLE_OTA_AUTO
+  if (otaAutoInProgress) return true;
+#endif
+  return otaInProgress || pendingRestartAt;
+}
 
 static void gaugeColorsFromJson(JsonObject obj, GaugeColors& gc) {
   if (obj["arc"].is<const char*>())   gc.arc   = htmlToRgb565(obj["arc"]);
@@ -2339,6 +2344,7 @@ static void handleSettingsImportFinish() {
       }
     }
     if (net["use24h"].is<bool>())             netSettings.use24h = net["use24h"].as<bool>();
+    if (net["betaUpdates"].is<bool>())        netSettings.betaUpdates = net["betaUpdates"].as<bool>();
     if (net["dateFormat"].is<uint8_t>())     netSettings.dateFormat = net["dateFormat"].as<uint8_t>();
     if (net["mdnsEnabled"].is<bool>())        netSettings.mdnsEnabled = net["mdnsEnabled"].as<bool>();
     if (net["hostname"].is<const char*>())    sanitizeHostname(net["hostname"], netSettings.hostname, sizeof(netSettings.hostname));
@@ -2513,15 +2519,14 @@ static void handleSettingsImportFinish() {
 //  OTA firmware update
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
-//  Auto-update: FreeRTOS task that runs HTTPUpdate from a GitHub release URL
+//  Online update: FreeRTOS task around fwInstallRelease()
 // ---------------------------------------------------------------------------
 #ifdef ENABLE_OTA_AUTO
-static void otaAutoTaskFn(void* param) {
-  String* urlPtr = (String*)param;
-  String url = *urlPtr;
-  delete urlPtr;
+struct OtaJob { String tag, sha256; };
 
-  otaAutoStatus = "downloading";
+// Returns normally: vTaskDelete() never unwinds, so everything must be gone before it.
+static void otaAutoRun(OtaJob* job) {
+  setOtaAutoStatus("downloading");
 
   // Pause IDLE0 watchdog: a sustained TLS download keeps the WiFi task on
   // core 0 hot enough that IDLE0 can be starved past the 5 s TWDT window,
@@ -2529,68 +2534,51 @@ static void otaAutoTaskFn(void* param) {
   // The OTA task itself runs pinned to core 1 (see handleOtaAuto).
   disableCore0WDT();
 
-  WiFiClientSecure client;
-  client.setCACertBundle(rootca_crt_bundle_start);
+  String err;
+  const bool ok = fwInstallRelease(job->tag, job->sha256, [](uint32_t done, uint32_t total) {
+    otaAutoProgress = (int)((uint64_t)done * 100 / total);
+  }, err);
+  delete job;
 
-  httpUpdate.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
-  httpUpdate.onProgress([](int cur, int total) {
-    if (total > 0) otaAutoProgress = (int)((cur / (float)total) * 100);
-  });
-
-  t_httpUpdate_return ret = httpUpdate.update(client, url);
-
-  switch (ret) {
-    case HTTP_UPDATE_OK:
-      otaAutoProgress = 100;
-      otaAutoStatus = "done";
-      Serial.println("OTA auto: success, scheduling restart");
-      scheduleRestart(4000);  // let JS poller detect "done" before reboot
-      break;
-    case HTTP_UPDATE_NO_UPDATES:
-      otaAutoStatus = "already_current";
-      otaMqttReinitPending = true;  // no reboot coming - restore MQTT
-      break;
-    case HTTP_UPDATE_FAILED:
-    default: {
-      int lastErr = httpUpdate.getLastError();
-      String err = httpUpdate.getLastErrorString();
-      Serial.printf("OTA auto: failed (%d) %s\n", lastErr, err.c_str());
-      // Retry once with setInsecure() in case CA bundle fails. Deterministic
-      // failures are excluded: HTTP_UE_TOO_LESS_SPACE (firmware exceeds the
-      // OTA slot) and HTTP_UE_BIN_FOR_WRONG_FLASH (image header mismatch)
-      // fail identically on any transport.
-      if (lastErr != HTTP_UE_TOO_LESS_SPACE && lastErr != HTTP_UE_BIN_FOR_WRONG_FLASH) {
-        client.setInsecure();
-        ret = httpUpdate.update(client, url);
-        if (ret == HTTP_UPDATE_OK) {
-          otaAutoProgress = 100;
-          otaAutoStatus = "done";
-          scheduleRestart(4000);
-          break;
-        }
-      }
-      otaAutoStatus = "failed: " + err;
-      if (lastErr == HTTP_UE_TOO_LESS_SPACE && isUnderPartitioned())
-        otaAutoStatus += REPARTITION_HINT;
-      otaMqttReinitPending = true;  // no reboot coming - restore MQTT
-      break;
-    }
+  if (ok) {
+    otaAutoProgress = 100;
+    setOtaAutoStatus("done");
+    Serial.println("OTA auto: success, scheduling restart");
+    scheduleRestart(4000);  // let JS poller detect "done" before reboot
+  } else {
+    Serial.printf("OTA auto: failed: %s\n", err.c_str());
+    const uint8_t code = Update.getError();
+    if ((code == UPDATE_ERROR_SIZE || code == UPDATE_ERROR_SPACE) && isUnderPartitioned())
+      err += REPARTITION_HINT;
+    else
+      err += ". Try again, or use Manual download and Manual update.";
+    setOtaAutoStatus(("failed: " + err).c_str());
+    otaMqttReinitPending = true;  // no reboot coming - restore MQTT
   }
 
   enableCore0WDT();
+}
+
+static void otaAutoTaskFn(void* param) {
+  otaAutoRun((OtaJob*)param);
   otaAutoInProgress = false;
   vTaskDelete(nullptr);
 }
 
 static void handleOtaAuto() {
-  if (otaAutoInProgress) {
+  if (otaBusy()) {
     server.send(409, "application/json", "{\"error\":\"Update already in progress\"}");
     return;
   }
 
-  String url = server.arg("url");
-  if (!isExpectedOtaAssetUrl(url)) {
-    server.send(400, "application/json", "{\"error\":\"Missing or invalid url\"}");
+  // The page looked both up on GitHub; the address is built here, so nothing but
+  // a release of this project can be asked for.
+  const String tag = server.arg("version"), sha = server.arg("sha256");
+  bool valid = tag.length() >= 4 && tag.length() <= 24 && tag[0] == 'v' && sha.length() == 64;
+  for (char c : tag) valid = valid && (isalnum((unsigned char)c) || c == '.' || c == '-');
+  for (char c : sha) valid = valid && isxdigit((unsigned char)c);
+  if (!valid) {
+    server.send(400, "application/json", "{\"error\":\"Unknown version\"}");
     return;
   }
 
@@ -2598,16 +2586,16 @@ static void handleOtaAuto() {
 
   otaAutoInProgress = true;
   otaAutoProgress   = 0;
-  otaAutoStatus     = "starting";
+  setOtaAutoStatus("starting");
 
-  String* urlHeap = new (std::nothrow) String(url);
+  OtaJob* job = new (std::nothrow) OtaJob{tag, sha};
   // Pin to core 1: the WiFi task lives on core 0 and a concurrent TLS
   // download here would compete for the same core, starving IDLE0 and
   // tripping the task watchdog mid-flash on slower boards (CYD).
-  if (!urlHeap || xTaskCreatePinnedToCore(otaAutoTaskFn, "otaAuto", 8192, (void*)urlHeap,
+  if (!job || xTaskCreatePinnedToCore(otaAutoTaskFn, "otaAuto", 10240, (void*)job,
                                           5, nullptr, 1) != pdPASS) {
-    delete urlHeap;
-    otaAutoStatus = "failed: out of memory";
+    delete job;
+    setOtaAutoStatus("failed: out of memory");
     otaAutoInProgress = false;
     otaMqttReinitPending = true;  // no reboot coming - restore MQTT
     server.send(500, "application/json", "{\"error\":\"Out of memory\"}");
@@ -2619,13 +2607,19 @@ static void handleOtaAuto() {
 
 bool        isOtaAutoInProgress() { return otaAutoInProgress; }
 int         getOtaAutoProgress()  { return otaAutoProgress; }
-const char* getOtaAutoStatus()    { return otaAutoStatus.c_str(); }
+const char* getOtaAutoStatus() {       // loop task only: the copy is shared
+  static char copy[sizeof(otaAutoStatus)];
+  portENTER_CRITICAL(&otaAutoStatusMux);
+  memcpy(copy, otaAutoStatus, sizeof(copy));
+  portEXIT_CRITICAL(&otaAutoStatusMux);
+  return copy;
+}
 
 static void handleOtaStatus() {
   JsonDocument doc;
   doc["inProgress"] = (bool)otaAutoInProgress;
   doc["progress"]   = (int)otaAutoProgress;
-  doc["status"]     = otaAutoStatus;
+  doc["status"]     = getOtaAutoStatus();
   String json;
   serializeJson(doc, json);
   server.send(200, "application/json", json);
@@ -2636,6 +2630,12 @@ static void handleOtaUpload() {
   HTTPUpload& upload = server.upload();
 
   if (upload.status == UPLOAD_FILE_START) {
+    otaUploadDone = false;
+    // Both ways share the Update object and the app slot: only one at a time.
+    if (otaBusy()) {
+      otaError = "Another update is running";
+      return;
+    }
     otaError = "";
     otaInProgress = true;
     otaFirstChunk = true;
@@ -2693,6 +2693,7 @@ static void handleOtaUpload() {
     if (!otaInProgress) return;
 
     if (Update.end(true)) {
+      otaUploadDone = true;
       Serial.printf("OTA: success, %u bytes\n", upload.totalSize);
     } else {
       otaError = Update.errorString();
@@ -2703,6 +2704,7 @@ static void handleOtaUpload() {
     otaInProgress = false;
 
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    if (otaBusy() && !otaInProgress) return;   // not ours to stop
     Update.abort();
     otaInProgress = false;
     // Client dropped the connection: handleOtaFinish() never runs for this
@@ -2713,6 +2715,9 @@ static void handleOtaUpload() {
 }
 
 static void handleOtaFinish() {
+  const bool done = otaUploadDone;
+  otaUploadDone = false;
+  if (!done && otaError.length() == 0) otaError = "No firmware file received";
   if (otaError.length() > 0) {
     String msg = "{\"status\":\"error\",\"message\":\"" + otaError + "\"}";
     server.send(400, "application/json", msg);
@@ -2786,6 +2791,10 @@ static void handleOtaSlots() {
 }
 
 static void handleOtaRollback() {
+  if (otaBusy()) {
+    server.send(200, "application/json", "{\"status\":\"error\",\"message\":\"An update is running.\"}");
+    return;
+  }
   String fw;
   const char* reason;
   const esp_partition_t* other = rollbackCandidate(fw, &reason);
@@ -2862,60 +2871,12 @@ static void __attribute__((noinline)) onG(const char* uri, HTTPMethod m, RouteFn
   server.on(uri, m, [fn]() { if (portalAuthGuard()) fn(); });
 }
 static void __attribute__((noinline)) onGU(const char* uri, HTTPMethod m, RouteFn fn, RouteFn up) {
-  server.on(uri, m, [fn]() { if (portalAuthGuard()) fn(); }, [up]() { if (portalAuthOk()) up(); });
+  // Core 2.x also calls the upload handler for a body that is no file upload, and
+  // server.upload() is a null reference then.
+  server.on(uri, m, [fn]() { if (portalAuthGuard()) fn(); }, [up]() {
+    if (server.header("Content-Type").startsWith("multipart/") && portalAuthOk()) up();
+  });
 }
-
-#if defined(BOARD_IS_XIAO_EPAPER)
-static void handleEpaperExtras() {
-  const auto& settings = epaper::extrasSettings();
-  JsonDocument doc;
-  doc["clock"] = bool(settings.clock);
-  doc["cadence"] = settings.cadence;
-  doc["weather"] = bool(settings.weather);
-  if (epaper::validCoordinates(settings.latitude, settings.longitude)) {
-    doc["latitude"] = settings.latitude;
-    doc["longitude"] = settings.longitude;
-  }
-  String json;
-  serializeJson(doc, json);
-  server.sendHeader("Cache-Control", "no-store");
-  server.send(200, "application/json", json);
-}
-static bool parseEpaperCoordinate(String value, float& out) {
-  value.trim();
-  if (value.isEmpty()) return false;
-  char* end = nullptr;
-  out = strtof(value.c_str(), &end);
-  return end != value.c_str() && *end == 0 && isfinite(out);
-}
-static void handleSaveEpaperExtras() {
-  epaper::ExtrasSettings next;
-  const String clock = server.arg("clock"), weather = server.arg("weather");
-  const String cadence = server.arg("cadence");
-  if ((clock != "0" && clock != "1") || (weather != "0" && weather != "1") ||
-      (cadence != "1" && cadence != "5")) {
-    server.send(400, "text/plain", "Invalid dashboard options");
-    return;
-  }
-  next.clock = clock == "1";
-  next.weather = weather == "1";
-  next.cadence = cadence == "5" ? 5 : 1;
-  const String lat = server.arg("latitude"), lon = server.arg("longitude");
-  if (next.weather || !lat.isEmpty() || !lon.isEmpty()) {
-    if (!parseEpaperCoordinate(lat,next.latitude) || !parseEpaperCoordinate(lon,next.longitude) ||
-        !epaper::validCoordinates(next.latitude,next.longitude)) {
-      server.send(400, "text/plain", "Enter valid latitude (-90 to 90) and longitude (-180 to 180)");
-      return;
-    }
-  }
-  if (!epaper::extrasSave(next)) {
-    server.send(500, "text/plain", "Unable to save dashboard settings");
-    return;
-  }
-  markFrameDirty();
-  server.send(200, "text/plain", "OK");
-}
-#endif
 
 void initWebServer() {
   portalAuthInit();
@@ -2948,11 +2909,7 @@ void initWebServer() {
   onG("/brightness", HTTP_GET, handleBrightnessPreview);
   server.on("/status", HTTP_GET, handleStatus);
   onG("/api/timezones", HTTP_GET, handleTimezones);
-#if defined(BOARD_IS_XIAO_EPAPER)
-  onG("/api/epaper/extras", HTTP_GET, handleEpaperExtras);
-  onG("/api/epaper/extras", HTTP_POST, handleSaveEpaperExtras);
-#endif
-  onG("/reset", HTTP_GET, handleReset);
+  onG("/reset", HTTP_POST, handleReset);
   onG("/reboot", HTTP_POST, handleReboot);
   onG("/debug", HTTP_GET, handleDebug);
   onG("/card.bmp", HTTP_GET, handleCardBmp);
@@ -2972,7 +2929,7 @@ void initWebServer() {
   onG("/cloud/login", HTTP_POST, handleCloudLoginStart);
   onG("/cloud/login/code", HTTP_POST, handleCloudLoginCode);
   onG("/cloud/login/status", HTTP_GET, handleCloudLoginStatus);
-  onG("/cloud/login/selftest", HTTP_GET, handleCloudSelfTest);
+  onG("/cloud/login/selftest", HTTP_POST, handleCloudSelfTest);
 #endif
   onG("/lan/scan", HTTP_POST, handleLanScan);
   onG("/lan/scan", HTTP_GET, handleLanScan);
@@ -2988,8 +2945,9 @@ void initWebServer() {
   onG("/ota/status", HTTP_GET, handleOtaStatus);
 #endif
   server.onNotFound(handleNotFound);
-  const char* collected[] = {"X-MD5", "Cookie"};   // Authorization is always collected
-  server.collectHeaders(collected, 2);
+  // Authorization is always collected
+  const char* collected[] = {"X-MD5", "Cookie", "Origin", "X-Forwarded-Host", "Content-Type"};
+  server.collectHeaders(collected, 5);
   server.begin();
   Serial.println("Web server started on port 80");
 }
@@ -2998,18 +2956,14 @@ void handleWebServer() {
   server.handleClient();
 
   if (otaMqttReinitPending) {
-    bool otaBusy = otaInProgress;
-#ifdef ENABLE_OTA_AUTO
-    otaBusy = otaBusy || otaAutoInProgress;
-#endif
-    if (!otaBusy) {
+    if (!otaBusy()) {
       otaMqttReinitPending = false;
       Serial.println("OTA: update failed/aborted, re-initializing MQTT");
       initBambuMqtt();
     }
   }
 
-  if (pendingRestartAt && millis() >= pendingRestartAt) {
+  if (pendingRestartAt && (long)(millis() - pendingRestartAt) >= 0) {
     Serial.println("Deferred restart triggered");
     ESP.restart();
   }

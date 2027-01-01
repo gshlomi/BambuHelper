@@ -52,7 +52,6 @@ function loadSection(id){
     try { history.replaceState(null, '', '#' + id); } catch(e){}
   }
   startPolling(id);
-  if (id === 'clock' && document.documentElement.dataset.board === 'xiao_epaper_75') loadEpaperExtras();
 }
 if (document.documentElement.dataset.board === 'xiao_epaper_75') {
   var rotateInterval = document.getElementById('rotinterval');
@@ -499,7 +498,7 @@ function cloudLogout(){
 
 
 
-var clLoginMode = 'password';
+var clLoginMode = 'code';
 
 /* This file is shared by every board, but the sign-in markup is not: boards
    without the flow render the token block alone and no method picker. Bail out
@@ -1923,69 +1922,119 @@ function otaRollback(){
 /* Online-update helpers. The markup that calls them is still built only where
    ENABLE_OTA_AUTO is set; this file ships to every board, so on the others the
    functions simply have no buttons to be reached from. */
-var _autoOtaUrl='',_autoOtaProgress=0;
+var _fwList = [], _autoOtaProgress = 0;
 function switchFwTab(t){
   document.getElementById('fw-tab-auto').style.display = t === 'auto' ? 'block' : 'none';
   document.getElementById('fw-tab-manual').style.display = t === 'manual' ? 'block' : 'none';
   document.getElementById('tab-auto-btn').setAttribute('aria-pressed', t === 'auto' ? 'true' : 'false');
   document.getElementById('tab-manual-btn').setAttribute('aria-pressed', t === 'manual' ? 'true' : 'false');
 }
+/* v4.0.0 > v4.0.0-beta.2 > v4.0.0-beta.1 > v4.0.0-beta.1-dev */
+function fwParse(v){
+  var m = String(v).match(/^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-beta\.(\d+))?(-.+)?$/);
+  if (!m) return null;
+  return [+m[1], +m[2], +(m[3] || 0), m[4] || m[5] ? +(m[4] || 0) : Infinity, m[5] ? 0 : 1];
+}
+function fwNewer(a, b){
+  var x = fwParse(a), y = fwParse(b);
+  if (!x || !y) return false;
+  for (var i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+}
+/* This board's update file. Without GitHub's checksum the device would refuse it. */
+function fwAsset(rel){
+  var name = 'BambuHelper-' + DEV.board + '-' + rel.tag_name + '-ota.bin';
+  return (rel.assets || []).filter(function(a){ return a.name === name && /^sha256:[0-9a-f]{64}$/i.test(a.digest || ''); })[0] || null;
+}
+/* Versions to offer, newest first. Nothing before v3.9.2: those cannot sign in to
+   Bambu Cloud any more. A beta is dropped once a finished release overtakes it. */
+var FW_OLDEST = 'v3.9.2', FW_MAX = 5;
+function fwChoices(rels, beta){
+  var l = rels.filter(function(r){ return !r.draft && fwParse(r.tag_name) && !fwNewer(FW_OLDEST, r.tag_name) && fwAsset(r); })
+    .sort(function(a, b){ return fwNewer(a.tag_name, b.tag_name) ? -1 : 1; });
+  var stable = l.filter(function(r){ return !r.prerelease; })[0];
+  return l.filter(function(r){ return !r.prerelease || (beta && (!stable || fwNewer(r.tag_name, stable.tag_name))); }).slice(0, FW_MAX);
+}
+function betaToggled(on){
+  toggleSetting('fwbeta', on);
+  document.getElementById('updateInfo').style.display = 'none';
+  document.getElementById('updateResult').textContent = '';
+}
 function checkForUpdates(){
-  var res = document.getElementById('updateResult'), info = document.getElementById('updateInfo');
-  res.style.color = 'var(--info)'; res.textContent = 'Checking...'; info.style.display = 'none'; _autoOtaUrl = '';
-  fetch('https://api.github.com/repos/Keralots/BambuHelper/releases/latest')
+  var res = document.getElementById('updateResult'), info = document.getElementById('updateInfo'), sel = document.getElementById('fwVer');
+  res.style.color = 'var(--info)'; res.textContent = 'Checking...'; info.style.display = 'none';
+  fetch('https://api.github.com/repos/Keralots/BambuHelper/releases?per_page=12')
     .then(function(r){ if (!r.ok) throw new Error('GitHub API returned ' + r.status); return r.json(); })
-    .then(function(d){
-      var latest = d.tag_name, current = DEV.fw;
-      function parseVer(v){ var m = v.replace(/^v/,'').match(/^(\d+)\.(\d+)(?:\.(\d+))?(.*)$/); return m ? {major:parseInt(m[1]),minor:parseInt(m[2]),patch:m[3]?parseInt(m[3]):0,pre:m[4]!==''} : null; }
-      function isNewer(a, b){ var av = parseVer(a), bv = parseVer(b); if (!av || !bv) return a !== b; if (av.major !== bv.major) return av.major > bv.major; if (av.minor !== bv.minor) return av.minor > bv.minor; if (av.patch !== bv.patch) return av.patch > bv.patch; return !av.pre && bv.pre; }
-      if (!isNewer(latest, current)){ res.style.color = 'var(--success)'; res.textContent = latest === current ? 'You are up to date (' + current + ')' : 'Running newer version (' + current + ')'; return; }
-      var board = DEV.board, expectedPrefix = 'BambuHelper-' + board + '-', otaBin = null;
-      for (var i = 0; i < d.assets.length; i++){ var n = d.assets[i].name; if (n.startsWith(expectedPrefix) && n.endsWith('-ota.bin')){ otaBin = d.assets[i]; break; } }
-      var slotB = parseInt(DEV.otaSlot, 10) || 0, flashMb = parseInt(DEV.flashMb, 10) || 0;
-      if (otaBin && slotB > 0 && otaBin.size > slotB){
-        res.style.color = 'var(--danger)';
-        res.textContent = 'Update ' + latest + ' (' + Math.round(otaBin.size/1024) + ' KB) does not fit the ' + Math.round(slotB/1024) + ' KB update slot on this device.' +
-          (flashMb >= 16 ? ' Back up settings (Export), then reflash once via the web flasher to repartition the ' + flashMb + ' MB chip - OTA works normally afterwards.'
-                         : ' This board cannot hold this update - stay on the current version.');
-        return;
-      }
-      res.style.color = 'var(--warn)'; res.textContent = 'Update available!';
-      document.getElementById('updateVer').textContent = latest;
-      document.getElementById('updateDate').textContent = new Date(d.published_at).toLocaleDateString();
-      var installBtn = document.getElementById('installBtn'), link = document.getElementById('updateLink');
-      if (otaBin){ _autoOtaUrl = otaBin.browser_download_url; link.href = otaBin.browser_download_url; link.style.display = 'inline-block'; installBtn.style.display = 'inline-block'; }
-      else { installBtn.style.display = 'none'; link.style.display = 'none'; }
+    .then(function(rels){
+      _fwList = fwChoices(rels, document.getElementById('fwbeta').checked);
+      if (!_fwList.length) throw new Error('no ' + (document.getElementById('fwbeta').checked ? '' : 'finished ') + 'release for this board');
+      var top = _fwList[0], up = fwNewer(top.tag_name, DEV.fw);
+      res.style.color = up ? 'var(--warn)' : 'var(--success)';
+      res.textContent = up ? (top.prerelease ? 'Beta version available - for testing' : 'Update available!')
+                           : (top.tag_name === DEV.fw ? 'You are up to date (' : 'Running newer version (') + DEV.fw + ')';
+      sel.innerHTML = '';
+      _fwList.forEach(function(r, i){
+        var o = document.createElement('option');
+        o.value = i;
+        o.textContent = r.tag_name + (r.prerelease ? ' (beta)' : '') + (r.tag_name === DEV.fw ? ' (installed)' : '');
+        sel.appendChild(o);
+      });
       info.style.display = 'block';
+      fwShowChoice();
     })
     .catch(function(e){ res.style.color = 'var(--danger)'; res.textContent = 'Check failed: ' + e.message; console.warn('updateCheck:',e); });
 }
+function fwShowChoice(){
+  var r = _fwList[document.getElementById('fwVer').value], a = fwAsset(r), note = '', fits = true;
+  var slotB = parseInt(DEV.otaSlot, 10) || 0, flashMb = parseInt(DEV.flashMb, 10) || 0;
+  document.getElementById('updateDate').textContent = new Date(r.published_at).toLocaleDateString();
+  document.getElementById('updateLink').href = a.browser_download_url;
+  if (slotB > 0 && a.size > slotB){
+    fits = false;
+    note = r.tag_name + ' (' + Math.round(a.size/1024) + ' KB) does not fit the ' + Math.round(slotB/1024) + ' KB update slot on this device.' +
+      (flashMb >= 16 ? ' Back up settings (Export), then reflash once via the web flasher to repartition the ' + flashMb + ' MB chip - OTA works normally afterwards.'
+                     : ' This board cannot hold this version.');
+  } else if (r.tag_name === DEV.fw) note = 'This version is installed.';
+  else if (fwNewer(DEV.fw, r.tag_name)) note = 'An earlier version. Your settings stay, options it does not know are ignored. Export them first to be safe.';
+  else if (r.prerelease) note = 'A beta for testing, it can have bugs. You can come back to a finished release here.';
+  var n = document.getElementById('fwNote'), btn = document.getElementById('installBtn');
+  n.textContent = note; n.style.color = fits ? '' : 'var(--danger)';
+  btn.disabled = !fits || r.tag_name === DEV.fw; btn.textContent = 'Install';
+}
 function installUpdate(){
-  if (!_autoOtaUrl) return;
-  var btn = document.getElementById('installBtn');
-  btn.disabled = true; btn.textContent = 'Installing...';
+  var r = _fwList[document.getElementById('fwVer').value];
+  if (!r || !confirm('Install ' + r.tag_name + ' and restart the device?')) return;
+  var btn = document.getElementById('installBtn'), sel = document.getElementById('fwVer');
+  btn.disabled = sel.disabled = true; btn.textContent = 'Installing...';
   document.getElementById('autoOtaWrap').style.display = 'block';
   document.getElementById('autoOtaBar').style.width = '0%';
   document.getElementById('autoOtaStatus').textContent = 'Starting...';
   _autoOtaProgress = 0;
-  var p = new URLSearchParams(); p.append('url', _autoOtaUrl);
+  var p = new URLSearchParams(); p.append('version', r.tag_name); p.append('sha256', fwAsset(r).digest.slice(7));
   fetch('/ota/auto',{method:'POST',body:p})
     .then(function(r){return r.json();})
     .then(function(d){ if (d.error) throw new Error(d.error); pollOtaStatus(); })
-    .catch(function(e){ document.getElementById('autoOtaStatus').style.color = 'var(--danger)'; document.getElementById('autoOtaStatus').textContent = 'Error: ' + e.message; btn.disabled = false; btn.textContent = 'Install Update'; });
+    .catch(function(e){ document.getElementById('autoOtaStatus').style.color = 'var(--danger)'; document.getElementById('autoOtaStatus').textContent = 'Error: ' + e.message; btn.disabled = sel.disabled = false; btn.textContent = 'Install'; });
 }
 var _otaPoller = null;
 function pollOtaStatus(){
+  var misses = 0;
   _otaPoller = setInterval(function(){
     fetch('/ota/status').then(function(r){return r.json();}).then(function(d){
       var bar = document.getElementById('autoOtaBar'), st = document.getElementById('autoOtaStatus');
       _autoOtaProgress = d.progress || 0;
       bar.style.width = d.progress + '%';
       if (d.status === 'done'){ clearInterval(_otaPoller); _otaPoller = null; bar.style.width = '100%'; st.style.color = 'var(--success)'; st.textContent = 'Done! Restarting device...'; waitForReboot(st); }
-      else if (d.status && d.status.indexOf('failed') === 0){ clearInterval(_otaPoller); _otaPoller = null; st.style.color = 'var(--danger)'; st.textContent = d.status; var btn = document.getElementById('installBtn'); btn.disabled = false; btn.textContent = 'Retry'; }
+      else if (d.status && d.status.indexOf('failed') === 0){ clearInterval(_otaPoller); _otaPoller = null; st.style.color = 'var(--danger)'; st.textContent = d.status; var btn = document.getElementById('installBtn'); btn.disabled = document.getElementById('fwVer').disabled = false; btn.textContent = 'Retry'; }
       else { st.textContent = d.status + ' (' + d.progress + '%)'; }
+      misses = 0;
     }).catch(function(){
-      if (_autoOtaProgress >= 90){ clearInterval(_otaPoller); _otaPoller = null; var bar = document.getElementById('autoOtaBar'), st = document.getElementById('autoOtaStatus'); bar.style.width = '100%'; st.style.color = 'var(--success)'; st.textContent = 'Done! Restarting device...'; waitForReboot(st); }
+      // One lost answer proves nothing. Several in a row near the end mean it is restarting.
+      if (++misses < (_autoOtaProgress >= 90 ? 4 : 60)) return;
+      clearInterval(_otaPoller); _otaPoller = null;
+      var st = document.getElementById('autoOtaStatus');
+      if (_autoOtaProgress >= 90){ waitForReboot(st); return; }
+      st.style.color = 'var(--danger)'; st.textContent = 'Lost contact with the device. Reload this page to see how it went.';
     });
   }, 1000);
 }
@@ -2002,7 +2051,10 @@ function rebootDevice(){
 function factoryReset(){
   if (!confirm('Factory reset wipes ALL settings (WiFi, printers, gauge layout). Continue?')) return;
   if (!confirm('Are you absolutely sure? This cannot be undone.')) return;
-  location = '/reset';
+  fetch('/reset',{method:'POST'}).then(function(r){
+    if (!r.ok) throw new Error(r.status);
+    document.body.innerHTML = '<div style="text-align:center;padding-top:80px;font-family:sans-serif"><h2 style="color:#F85149">Factory reset</h2><p style="color:#8B949E;margin-top:10px">Restarting. Join the BambuHelper WiFi network to set the device up again.</p></div>';
+  }).catch(function(e){ showToast('Factory reset failed'); console.warn('reset:',e); });
 }
 
 /* ============ Security (portal PIN) ============ */
@@ -2098,57 +2150,6 @@ fetch('/api/timezones').then(function(r){return r.json();}).then(function(d){
     sel.appendChild(o);
   }
 }).catch(function(e){console.warn('tz load:',e);});
-
-/* ============ XIAO dashboard extras (separate NVS settings) ============ */
-var epExtrasLoaded = false;
-var epExtrasLoading = false;
-function epField(id){ return document.getElementById('ep-' + id); }
-function loadEpaperExtras(){
-  if (epExtrasLoaded || epExtrasLoading) return;
-  epExtrasLoading = true;
-  fetch('/api/epaper/extras', {cache:'no-store'}).then(function(r){
-    if (!r.ok) throw new Error('Load failed');
-    return r.json();
-  }).then(function(d){
-    epField('clock').checked = d.clock;
-    epField('cadence').value = String(d.cadence);
-    epField('weather').checked = d.weather;
-    epField('lat').value = d.latitude == null ? '' : d.latitude;
-    epField('lon').value = d.longitude == null ? '' : d.longitude;
-    epExtrasLoaded = true;
-    epField('save').disabled = false;
-    epField('extras-status').textContent = '';
-  }).catch(function(){
-    epField('extras-status').textContent = 'Could not load settings. Reopen Clock to retry.';
-  }).finally(function(){ epExtrasLoading = false; });
-}
-function saveEpaperExtras(){
-  if (!epExtrasLoaded) return;
-  var lat = epField('lat').value.trim(), lon = epField('lon').value.trim();
-  var weather = epField('weather').checked;
-  if ((weather || lat || lon) && (!lat || !lon || !Number.isFinite(Number(lat)) ||
-      !Number.isFinite(Number(lon)) || Math.abs(Number(lat)) > 90 || Math.abs(Number(lon)) > 180)){
-    epField('extras-status').textContent = 'Enter valid latitude and longitude.';
-    return;
-  }
-  var p = new URLSearchParams();
-  p.set('clock', epField('clock').checked ? '1' : '0');
-  p.set('cadence', epField('cadence').value);
-  p.set('weather', weather ? '1' : '0');
-  p.set('latitude', lat);
-  p.set('longitude', lon);
-  var clean = dirtySnap('saveEpaperExtras');
-  epField('save').disabled = true;
-  epField('extras-status').textContent = 'Saving...';
-  fetch('/api/epaper/extras', {method:'POST',body:p}).then(function(r){
-    if (!r.ok) return r.text().then(function(message){ throw new Error(message); });
-    clean();
-    epField('extras-status').textContent = 'Settings saved.';
-    showToast('Dashboard settings saved!');
-  }).catch(function(e){
-    epField('extras-status').textContent = e.message || 'Save failed.';
-  }).finally(function(){ epField('save').disabled = false; });
-}
 
 /* ============ Boot ============ */
 /* Theme already applied by the inline <head> script before first paint;

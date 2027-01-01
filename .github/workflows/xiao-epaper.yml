@@ -24,10 +24,6 @@ jobs:
         run: |
           g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/native_epaper/test_refresh.cpp -o /tmp/epaper-test
           /tmp/epaper-test
-      - name: Weather and dashboard clock test
-        run: |
-          g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/native_epaper/test_weather.cpp -o /tmp/epaper-weather-test
-          /tmp/epaper-weather-test
       - name: Portal and flasher JS syntax
         run: |
           node --check web/app.js

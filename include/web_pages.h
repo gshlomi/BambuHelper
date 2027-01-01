@@ -192,6 +192,7 @@ static const char PAGE_HTML_1[] PROGMEM = R"rawliteral(
   <div class="sidebar-footer">
     <div>BambuHelper</div>
     <div style="margin-top:2px">%BOARD% &middot; %FW_VER%</div>
+    <div style="margin-top:6px">Independent project, not affiliated with Bambu Lab</div>
   </div>
 </aside>
 
@@ -296,11 +297,11 @@ R"rawliteral(
       </div>
 
       <div id="cl_signinWrap" style="margin-top:var(--sp-3)">
-        <p class="small text-dim" style="margin:0 0 var(--sp-3);line-height:1.6">The device signs in and fetches the token itself. This page has no password and runs over plain HTTP, so what you type here crosses your network unencrypted - use it on a network you trust.</p>
+        <p class="small text-dim" style="margin:0 0 var(--sp-3);line-height:1.6">The device signs in and fetches the token itself. This page runs over plain HTTP, so what you type here crosses your network unencrypted. The email code is the safer choice: it works once, a password keeps working. BambuHelper is an independent project, not made or endorsed by Bambu Lab.</p>
 
         <div class="seg" style="margin-bottom:var(--sp-3)">
-          <button type="button" id="cl-mode-pass-btn" aria-pressed="true" onclick="clSetLoginMode('password')">Password</button>
-          <button type="button" id="cl-mode-code-btn" aria-pressed="false" onclick="clSetLoginMode('code')">Email code</button>
+          <button type="button" id="cl-mode-code-btn" aria-pressed="true" onclick="clSetLoginMode('code')">Email code</button>
+          <button type="button" id="cl-mode-pass-btn" aria-pressed="false" onclick="clSetLoginMode('password')">Password</button>
         </div>
 
         <div class="field">
@@ -308,7 +309,8 @@ R"rawliteral(
           <input type="email" id="cl_email" data-nodirty placeholder="you@example.com" autocomplete="username">
         </div>
 
-        <div id="cl_passWrap">
+        <div id="cl_passWrap" style="display:none">
+          <p class="small text-dim" style="margin:var(--sp-3) 0 0"><strong>We suggest the email code instead.</strong> It also works on accounts with an authenticator app, and no password crosses your network.</p>
           <div class="field" style="margin-top:var(--sp-3)">
             <label for="cl_pass">Password</label>
             <input type="password" id="cl_pass" data-nodirty autocomplete="current-password">
@@ -320,7 +322,7 @@ R"rawliteral(
         </div>
 
         <div class="hstack" style="gap:var(--sp-3);margin-top:var(--sp-3);flex-wrap:wrap">
-          <button type="button" class="btn btn-primary btn-sm" id="cl_signinBtn" onclick="cloudSignIn()">Sign in</button>
+          <button type="button" class="btn btn-primary btn-sm" id="cl_signinBtn" onclick="cloudSignIn()">Email me a code</button>
           <span id="cl_loginMsg" class="small text-dim" role="status" aria-live="polite"></span>
         </div>
 
@@ -726,12 +728,11 @@ R"rawliteral(
 <div class="section" id="sec-clock" hidden>
   <div class="section-intro">
     <h2>Clock</h2>
-    <p class="tft-only">The clock screen shown as the screensaver.</p>
-    <p class="epaper-only">Local time and outdoor weather on the ePaper dashboard.</p>
+    <p>The clock screen shown as the screensaver.</p>
   </div>
 
   <div class="card">
-    <div class="card-head"><div><h3>Clock</h3><p class="tft-only">Timezone, format, and color of the clock screen.</p><p class="epaper-only">Set your local timezone and time format.</p></div></div>
+    <div class="card-head"><div><h3>Clock</h3><p>Timezone, format, and color of the clock screen.</p></div></div>
       <div class="field">
         <label for="tz">Timezone (DST switches automatically)</label>
         <select id="tz"></select>
@@ -740,7 +741,7 @@ R"rawliteral(
         <input type="checkbox" id="use24h" value="1" %USE24H% onchange="toggleSetting('use24h',this.checked)">
         <label for="use24h">24-hour time format</label>
       </label>
-      <div class="field tft-only" style="margin-top:var(--sp-3)">
+      <div class="field" style="margin-top:var(--sp-3)">
         <label for="datefmt">Date format</label>
         <select id="datefmt">
           <option value="0" %DATEFMT0%>DD.MM.YYYY (31.12.2025)</option>
@@ -751,7 +752,7 @@ R"rawliteral(
           <option value="5" %DATEFMT5%>MMM DD, YYYY (Dec 31, 2025)</option>
         </select>
       </div>
-      <div class="row tft-only">
+      <div class="row">
         <div class="field">
           <label for="clk_time">Time color</label>
           <div class="hstack"><input type="color" id="clk_time" value="%CLK_TIME%"><span class="mono small text-dim">%CLK_TIME%</span></div>
@@ -761,7 +762,7 @@ R"rawliteral(
           <div class="hstack"><input type="color" id="clk_date" value="%CLK_DATE%"><span class="mono small text-dim">%CLK_DATE%</span></div>
         </div>
       </div>
-      <div class="field tft-only">
+      <div class="field">
         <label for="clk_size">Time size</label>
         <select id="clk_size">
           <option value="0" %CLKSZ0%>Auto (default)</option>
@@ -770,7 +771,7 @@ R"rawliteral(
           <option value="3" %CLKSZ3%>Large (falls back if screen too narrow)</option>
         </select>
       </div>
-      <div class="field tft-only">
+      <div class="field">
         <label for="clk_dsize">Date size</label>
         <select id="clk_dsize">
           <option value="0" %CLKDS0%>Auto (match time size)</option>
@@ -779,18 +780,18 @@ R"rawliteral(
           <option value="3" %CLKDS3%>Large (falls back if too wide)</option>
         </select>
       </div>
-      <label class="check-row tft-only">
+      <label class="check-row">
         <input type="checkbox" id="clk_hidedate" value="1" %CLK_HIDEDATE% onchange="toggleSetting('clkhd',this.checked)">
         <label for="clk_hidedate">Hide date (time only)</label>
       </label>
-    <label class="check-row tft-only" id="pong-row" style="%PONG_DISP%">
+    <label class="check-row" id="pong-row" style="%PONG_DISP%">
       <input type="checkbox" id="pong" value="1" %PONG% onchange="toggleSetting('pong',this.checked)">
       <label for="pong">Breakout clock (animated game as screensaver)</label>
     </label>
-    <div class="help-text tft-only" style="padding-left:28px">Without a physical button, clock is always shown instead of turning the display off.</div>
+    <div class="help-text" style="padding-left:28px">Without a physical button, clock is always shown instead of turning the display off.</div>
   </div>
 
-  <div class="card tft-only">
+  <div class="card">
     <div class="card-head"><div><h3>Clock screen info</h3><p>Show each configured printer's name and LAN IP in a small footer on the idle/clock screen. Handy when you run several units side by side.</p></div></div>
     <label class="check-row">
       <input type="checkbox" id="clkinfo" value="1" %CLK_INFO% onchange="toggleSetting('clkinfo',this.checked)">
@@ -800,21 +801,6 @@ R"rawliteral(
 
   <div class="action-bar" style="border:none;padding:0;margin:0">
     <button type="button" class="btn btn-primary" onclick="applyDisplay()">Apply Display Settings</button>
-  </div>
-  <div class="card epaper-only">
-    <div class="card-head"><div><h3>Dashboard clock &amp; weather</h3><p>Show time and current outdoor conditions alongside printer status.</p></div></div>
-    <label class="check-row"><input type="checkbox" id="ep-clock" checked> <span>Show clock</span></label>
-    <div class="field">
-      <label for="ep-cadence">Clock update interval</label>
-      <select id="ep-cadence"><option value="1">Every minute</option><option value="5">Every 5 minutes (fewer refreshes)</option></select>
-    </div>
-    <label class="check-row"><input type="checkbox" id="ep-weather"> <span>Show weather</span></label>
-    <div class="row">
-      <div class="field"><label for="ep-lat">Latitude</label><input type="number" id="ep-lat" min="-90" max="90" step="any" placeholder="e.g. 32.08"></div>
-      <div class="field"><label for="ep-lon">Longitude</label><input type="number" id="ep-lon" min="-180" max="180" step="any" placeholder="e.g. 34.78"></div>
-    </div>
-    <div class="help-text" id="ep-weather-help">Enter your preferred location manually. Approximate city coordinates are fine. Weather uses HTTPS requests to Open-Meteo every 30 minutes and displays temperatures in Celsius. <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Weather data by Open-Meteo</a> (free API for non-commercial use).</div>
-    <div class="action-bar"><span id="ep-extras-status" role="status">Loading settings...</span><button type="button" id="ep-save" class="btn btn-primary" onclick="saveEpaperExtras()" disabled>Save Dashboard Settings</button></div>
   </div>
 </div>
 
@@ -1277,22 +1263,28 @@ R"rawliteral(
       <button type="button" id="tab-manual-btn" aria-pressed="false" onclick="switchFwTab('manual')">Manual update</button>
     </div>
     <div id="fw-tab-auto">
-      <p class="small text-dim" style="margin-bottom:var(--sp-3)">Check for and install BambuHelper display device firmware updates directly from GitHub.</p>
+      <p class="small text-dim" style="margin-bottom:var(--sp-3)">Install a newer or an earlier version directly from GitHub. The device checks the download before it uses it.</p>
       <div class="hstack" style="margin-bottom:var(--sp-3);gap:var(--sp-3);flex-wrap:wrap">
         <button type="button" class="btn btn-ghost" onclick="checkForUpdates()">Check for Updates</button>
         <span id="updateResult" class="small text-dim" role="status" aria-live="polite"></span>
       </div>
+      <div class="check-row">
+        <input type="checkbox" id="fwbeta" value="1" %FWBETA% onchange="betaToggled(this.checked)">
+        <label for="fwbeta">Include beta versions</label>
+      </div>
+      <div class="hint" style="margin-bottom:var(--sp-3)">Betas are for testing and can have bugs. Off: only finished releases are offered.</div>
       <div id="updateInfo" style="display:none;padding:var(--sp-3);background:var(--bg-sub);border:1px solid var(--line-soft);border-radius:var(--radius-s)">
         <div class="hstack" style="justify-content:space-between;flex-wrap:wrap;gap:var(--sp-2)">
           <div>
-            <strong id="updateVer" style="color:var(--success);font-size:14px"></strong>
+            <select id="fwVer" aria-label="Version to install" onchange="fwShowChoice()" style="width:auto;display:inline-block"></select>
             <span id="updateDate" class="text-dim small" style="margin-left:8px"></span>
           </div>
           <div class="hstack" style="gap:var(--sp-2);flex-wrap:wrap">
-            <button id="installBtn" type="button" class="btn btn-primary btn-sm" onclick="installUpdate()">Install update</button>
+            <button id="installBtn" type="button" class="btn btn-primary btn-sm" onclick="installUpdate()">Install</button>
             <a id="updateLink" href="#" target="_blank" class="btn btn-ghost btn-sm">Manual download</a>
           </div>
         </div>
+        <div id="fwNote" class="hint" style="margin-top:var(--sp-2)"></div>
         <div id="autoOtaWrap" style="display:none;margin-top:var(--sp-3)">
           <div style="background:var(--line);border-radius:4px;height:16px;overflow:hidden">
             <div id="autoOtaBar" style="background:var(--accent);height:100%;width:0%;transition:width 0.4s"></div>

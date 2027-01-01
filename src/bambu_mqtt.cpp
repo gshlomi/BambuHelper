@@ -34,6 +34,8 @@ struct MqttConn {
   bool gotDataSinceConnect;  // true after first message on current connection
   bool active;           // connection slot in use
   uint16_t consecutiveFails;  // for exponential backoff
+  uint8_t authRefusals;       // cloud: CONNACK 4/5 in a row, i.e. a dead token
+  unsigned long retryDelayMs; // cloud: wait before the next attempt, drawn once per failure
   bool printerUnreachable;    // LAN TCP probe failed: printer off, probe on a flat interval
   unsigned long disconnectSince;  // grace period before showing "connecting" screen
   bool wasConnected;              // track connected->disconnected transitions for logging
@@ -53,6 +55,18 @@ struct MqttConn {
 };
 
 static MqttConn conns[MAX_ACTIVE_PRINTERS];
+
+// Serials and account ids in logs people post publicly: "31B..0514 (15)" is
+// enough to spot a wrong or cut one. Loop task only.
+static const char* logId(const char* id) {
+  static char buf[2][24];
+  static uint8_t turn = 0;
+  char* out = buf[turn ^= 1];
+  const size_t n = strlen(id);
+  if (n > 8) snprintf(out, sizeof(buf[0]), "%.3s..%s (%u)", id, id + n - 4, (unsigned)n);
+  else       snprintf(out, sizeof(buf[0]), "(%u)", (unsigned)n);
+  return out;
+}
 
 bool mqttDebugLog = false;
 
@@ -467,7 +481,7 @@ static bool requestPushall(MqttConn& c, PushallReason reason) {
            "\"version\":1,\"push_target\":1}}",
            c.pushallSeqId++);
 
-  MQTT_LOG("[%d] pushall (%s) -> %s", c.slotIndex, pushallReasonToString(reason), topic);
+  MQTT_LOG("[%d] pushall (%s) -> %s", c.slotIndex, pushallReasonToString(reason), logId(cfg.serial));
   if (!c.mqtt->publish(topic, payload)) {
     MQTT_LOG("[%d] pushall publish FAILED", c.slotIndex);
     return false;
@@ -514,7 +528,7 @@ static bool sendLightCtrl(MqttConn& c, bool on) {
   char topic[64];
   snprintf(topic, sizeof(topic), "device/%s/request", cfg.serial);
 
-  MQTT_LOG("[%d] light %s -> %s", c.slotIndex, on ? "on" : "off", topic);
+  MQTT_LOG("[%d] light %s -> %s", c.slotIndex, on ? "on" : "off", logId(cfg.serial));
   bool ok = sendLightCtrlNode(c, topic, "chamber_light", on);
   // H2C/H2D have a second bar (chamber_light2) the app keeps in sync; control both.
   if (printers[c.slotIndex].state.hasSecondLight)
@@ -1521,11 +1535,13 @@ static void parseMqttPayload(byte* payload, unsigned int length, BambuState& s,
     corePrintData = true;  // received legacy update on a gear-supporting printer; ignore value
   }
 
+  // big_fan1 is always airduct part 32: the left aux on X2D, but the right one on H3C.
+  uint8_t& fan1Pct = isH3CSerial(serial) ? s.auxFanRightPct : s.auxFanPct;
   oldVal = parseFan(print["big_fan1_speed"]);
   if (gearPresent) {
-    corePrintData = true; s.auxFanPct = pwmToPct((uint8_t)((gear >> 8) & 0xFF));
+    corePrintData = true; fan1Pct = pwmToPct((uint8_t)((gear >> 8) & 0xFF));
   } else if (!s.fanGearSeen && oldVal >= 0) {
-    corePrintData = true; s.auxFanPct = legacyToPct(oldVal);
+    corePrintData = true; fan1Pct = legacyToPct(oldVal);
   } else if (oldVal >= 0) {
     corePrintData = true;
   }
@@ -1594,9 +1610,13 @@ static void parseMqttPayload(byte* payload, unsigned int length, BambuState& s,
                 if (!part["func"].is<int>() || !part["state"].is<int>()) continue;
                 int func = part["func"].as<int>();
                 int state = part["state"].as<int>();
+                if (func >= 0 && func < 32) s.airductFuncs |= (1u << func);
+                if (func == 10) {          // speed is the low byte only
+                  if (state < 0 || (state & 0xFF) > 100) continue;
+                  state &= 0xFF;
+                }
                 if (state < 0) state = 0; else if (state > 100) state = 100;
                 uint8_t pct = (uint8_t)state;
-                if (func >= 0 && func < 32) s.airductFuncs |= (1u << func);
                 switch (func) {
                   case 0: s.coolingFanPct  = pct; corePrintData = true; break;
                   case 1: s.auxFanPct      = pct; corePrintData = true; break;  // H2C aux
@@ -1822,12 +1842,12 @@ static void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
   MqttConn* c = findConnBySerial(start, serialLen);
   if (!c) {
-    MQTT_LOG("callback: unknown serial in topic %s", topic);
+    MQTT_LOG("callback: unknown serial in the topic");
     return;
   }
 
   c->diag.messagesRx++;
-  MQTT_LOG("[%d] callback #%u topic=%s len=%u", c->slotIndex, c->diag.messagesRx, topic, length);
+  MQTT_LOG("[%d] callback #%u len=%u", c->slotIndex, c->diag.messagesRx, length);
 
   c->gotDataSinceConnect = true;
   BambuState& s = printers[c->slotIndex].state;
@@ -1879,6 +1899,15 @@ static bool tryStoredPasswordRelogin(uint8_t slot) {
   return true;
 }
 
+// Cloud: how long to wait after the failure just counted.
+static unsigned long cloudRetryDelay(const MqttConn& c) {
+  unsigned long base = BAMBU_CLOUD_RETRY_BASE_MS;
+  for (uint16_t i = 1; i < c.consecutiveFails && base < BAMBU_CLOUD_RETRY_CAP_MS; i++) base *= 2;
+  if (base > BAMBU_CLOUD_RETRY_CAP_MS) base = BAMBU_CLOUD_RETRY_CAP_MS;
+  if (c.authRefusals >= BAMBU_CLOUD_REFUSED_MAX) base = BAMBU_CLOUD_REFUSED_MS;
+  return base - base / 4 + esp_random() % (base / 2);
+}
+
 // ---------------------------------------------------------------------------
 //  Reconnect one connection
 // ---------------------------------------------------------------------------
@@ -1904,10 +1933,11 @@ static void reconnectConn(MqttConn& c) {
 
   unsigned long now = millis();
 
-  // Exponential backoff: increase interval after repeated failures
-  // Cloud uses longer base interval to avoid triggering broker rate limits
-  unsigned long interval = isCloudMode(cfg.mode) ? 30000 : BAMBU_RECONNECT_INTERVAL;
-  if (c.consecutiveFails >= BAMBU_BACKOFF_PHASE1 + BAMBU_BACKOFF_PHASE2) {
+  // Cloud waits are drawn when the failure happens; LAN steps through phases.
+  unsigned long interval = BAMBU_RECONNECT_INTERVAL;
+  if (isCloudMode(cfg.mode)) {
+    interval = c.retryDelayMs;
+  } else if (c.consecutiveFails >= BAMBU_BACKOFF_PHASE1 + BAMBU_BACKOFF_PHASE2) {
     interval = BAMBU_BACKOFF_PHASE3_MS;
   } else if (c.consecutiveFails >= BAMBU_BACKOFF_PHASE1) {
     interval = BAMBU_BACKOFF_PHASE2_MS;
@@ -1920,11 +1950,12 @@ static void reconnectConn(MqttConn& c) {
 
   c.diag.lastAttemptMs = now;
   c.lastReconnectAttempt = now;
+  c.retryDelayMs = BAMBU_CLOUD_RETRY_BASE_MS;   // for the exits below that count no failure
 
   MQTT_LOG("[%d] === reconnect (attempts=%u probes=%u fails=%u, interval=%lus) [%s] ===",
            c.slotIndex, c.diag.attempts, c.diag.probes, c.consecutiveFails, interval / 1000,
            isCloudMode(cfg.mode) ? "CLOUD" : "LOCAL");
-  MQTT_LOG("[%d] serial=%s heap=%u WiFi=%d", c.slotIndex, cfg.serial, ESP.getFreeHeap(), WiFi.status());
+  MQTT_LOG("[%d] serial=%s heap=%u WiFi=%d", c.slotIndex, logId(cfg.serial), ESP.getFreeHeap(), WiFi.status());
 
   // For cloud: force-release old TLS/MQTT objects before reconnecting.
   // This ensures a clean TLS handshake with no stale session state.
@@ -1938,6 +1969,7 @@ static void reconnectConn(MqttConn& c) {
     c.diag.attempts++;
     c.diag.lastRc = -10;   // not a network failure: no heap for TLS / buffers
     c.consecutiveFails++;
+    c.retryDelayMs = cloudRetryDelay(c);
     c.lastReconnectAttempt = millis();  // respect backoff on OOM
     return;
   }
@@ -1965,13 +1997,12 @@ static void reconnectConn(MqttConn& c) {
   }
   c.diag.attempts++;
 
-  // Client ID: cloud uses random suffix (like pybambu) to avoid session
-  // collision when broker hasn't cleaned up the previous TLS session yet.
-  // LAN uses deterministic ID (stable per device).
+  // Client ID: cloud says who we are, plus a random part so that a session the
+  // broker has not cleaned up yet cannot collide. Kept within the 23 characters
+  // every MQTT 3.1.1 broker must accept. LAN uses a deterministic ID.
   char clientId[32];
   if (isCloudMode(cfg.mode)) {
-    snprintf(clientId, sizeof(clientId), "bblp_%08x%04x",
-             (uint32_t)esp_random(), (uint16_t)(esp_random() & 0xFFFF));
+    snprintf(clientId, sizeof(clientId), "BambuHelper-%08x", (uint32_t)esp_random());
   } else {
     snprintf(clientId, sizeof(clientId), "bambu_%08x_%d",
              (uint32_t)(ESP.getEfuseMac() & 0xFFFFFFFF), c.slotIndex);
@@ -1988,7 +2019,7 @@ static void reconnectConn(MqttConn& c) {
       c.diag.lastRc = -2;
       return;
     }
-    MQTT_LOG("[%d] connect(id=%s, user=%s) [CLOUD]...", c.slotIndex, clientId, cfg.cloudUserId);
+    MQTT_LOG("[%d] connect(id=%s, user=%s) [CLOUD]...", c.slotIndex, clientId, logId(cfg.cloudUserId));
     if (c.io) c.io->reset();
     connected = c.mqtt->connect(clientId, cfg.cloudUserId, tokenBuf);
     memset(tokenBuf, 0, sizeof(tokenBuf));
@@ -1999,21 +2030,25 @@ static void reconnectConn(MqttConn& c) {
   }
 
   if (connected) {
+    c.authRefusals = 0;
+    c.wasConnected = true;   // else a drop before the next pass goes uncounted
     char topic[64];
     snprintf(topic, sizeof(topic), "device/%s/report", cfg.serial);
     if (!c.mqtt->subscribe(topic)) {
-      MQTT_LOG("[%d] subscribe FAILED for %s — disconnecting", c.slotIndex, topic);
+      MQTT_LOG("[%d] subscribe FAILED for %s — disconnecting", c.slotIndex, logId(cfg.serial));
       c.mqtt->disconnect();
+      c.wasConnected = false;   // counted right here
       c.consecutiveFails++;
+      c.retryDelayMs = cloudRetryDelay(c);
       c.diag.lastRc = -2;
       return;
     }
 
     printers[c.slotIndex].state.connected = true;
-    // Detect "quick disconnect" pattern: if last connection lasted < 30s,
-    // don't reset backoff — the broker may be rejecting us
-    bool quickDisconnect = c.connectTime > 0 &&
-                           (millis() - c.connectTime < 30000);
+    // LAN only: a success clears the backoff unless the last one was moments ago.
+    // Cloud waits until the session has held, see handleConn().
+    if (!isCloudMode(cfg.mode) && (c.connectTime == 0 || millis() - c.connectTime >= BAMBU_SHORT_SESSION_MS))
+      c.consecutiveFails = 0;
     c.connectTime = millis();
     c.diag.connectTime = c.connectTime;
     c.initialPushallSent = false;
@@ -2030,33 +2065,33 @@ static void reconnectConn(MqttConn& c) {
     c.hmsBaselineOpen = true;
     c.hmsBaselineSeal = false;
 #endif
-    if (!quickDisconnect) {
-      c.consecutiveFails = 0;  // only reset backoff on stable connections
-    } else {
-      MQTT_LOG("[%d] previous connection was short-lived, keeping backoff=%u",
-               c.slotIndex, c.consecutiveFails);
-    }
     c.diag.lastRc = 0;
     c.diag.connectDurMs = millis() - t0;
-    MQTT_LOG("[%d] CONNECTED in %lums, subscribed to %s", c.slotIndex, c.diag.connectDurMs, topic);
+    MQTT_LOG("[%d] CONNECTED in %lums, subscribed to %s", c.slotIndex, c.diag.connectDurMs, logId(cfg.serial));
   } else {
     printers[c.slotIndex].state.connected = false;
     c.consecutiveFails++;
     c.diag.lastRc = c.mqtt->state();
+    const bool refused = c.diag.lastRc == 4 || c.diag.lastRc == 5;
+    if (!refused) c.authRefusals = 0;
+    else if (c.authRefusals < 255) c.authRefusals++;
+    c.retryDelayMs = cloudRetryDelay(c);
     c.diag.connectDurMs = millis() - t0;
     MQTT_LOG("[%d] CONNECT FAILED rc=%d (%s) took %lums",
              c.slotIndex, c.diag.lastRc, mqttRcToString(c.diag.lastRc), c.diag.connectDurMs);
     if (isCloudMode(cfg.mode)) {
       MQTT_LOG("[%d] config: serial=%s userId=%s region=%d",
-               c.slotIndex, cfg.serial, cfg.cloudUserId, cfg.region);
-      if (c.diag.lastRc == 4 || c.diag.lastRc == 5) {
-        if (!tryStoredPasswordRelogin(c.slotIndex)) {
+               c.slotIndex, logId(cfg.serial), logId(cfg.cloudUserId), cfg.region);
+      if (refused) {
+        if (tryStoredPasswordRelogin(c.slotIndex)) {
+          mqttTokenChanged();
+        } else {
           MQTT_LOG("[%d] Cloud token may be expired — re-login via web UI", c.slotIndex);
         }
       }
     } else {
       MQTT_LOG("[%d] config: ip=%s serial=%s code_len=%d",
-               c.slotIndex, cfg.ip, cfg.serial, (int)strlen(cfg.accessCode));
+               c.slotIndex, cfg.ip, logId(cfg.serial), (int)strlen(cfg.accessCode));
     }
   }
 }
@@ -2069,6 +2104,7 @@ static void handleConn(MqttConn& c) {
   BambuState& s = printers[c.slotIndex].state;
 
   bool isConnected = c.mqtt && c.mqtt->connected();
+  const bool cloud = isCloudMode(cfg.mode);
 
   // Detect connected->disconnected transition for diagnostics
   if (!isConnected && c.wasConnected) {
@@ -2083,8 +2119,22 @@ static void handleConn(MqttConn& c) {
              c.diag.messagesRx, (int)c.initialPushallSent);
     MQTT_LOG("[%d] *** TLS: connected=%d available=%d lastError=%d [%s]",
              c.slotIndex, tlsConn, tlsAvail, tlsErr, errBuf);
+    if (cloud) {
+      // The broker may accept a session and drop it at once: that is a failure
+      // too. After a good session, wait a random moment - when the broker goes
+      // down, every device loses it in the same second.
+      if (alive < BAMBU_SHORT_SESSION_MS) c.consecutiveFails++;
+      c.retryDelayMs = c.consecutiveFails > 0 ? cloudRetryDelay(c)
+                                              : esp_random() % BAMBU_CLOUD_DROP_SPREAD_MS;
+      c.lastReconnectAttempt = millis();
+    }
+  } else if (isConnected && cloud && c.consecutiveFails > 0 &&
+             millis() - c.connectTime >= BAMBU_SHORT_SESSION_MS) {
+    c.consecutiveFails = 0;   // only a session that holds resets the backoff
   }
   c.wasConnected = isConnected;
+  c.diag.fails = c.consecutiveFails;
+  c.diag.retryDelayMs = cloud && !isConnected ? c.retryDelayMs : 0;
 
   if (isConnected) {
     c.mqtt->loop();
@@ -2163,7 +2213,6 @@ static void handleConn(MqttConn& c) {
   //
   // Clear to IDLE only when the connection itself is dead (lastUpdate stale).
 
-  bool cloud = isCloudMode(cfg.mode);
   unsigned long connStaleMs = cloud ? BAMBU_STALE_TIMEOUT * 5 : BAMBU_STALE_TIMEOUT;
   bool connAlive = s.lastUpdate > 0 && (millis() - s.lastUpdate <= connStaleMs);
 
@@ -2416,7 +2465,7 @@ static void extractCloudUserIdIfNeeded(uint8_t i) {
       cloudFetchUserId(tokenBuf, cfg.cloudUserId, sizeof(cfg.cloudUserId), cfg.region);
     }
     if (strlen(cfg.cloudUserId) > 0) {
-      Serial.printf("MQTT: [%d] userId=%s\n", i, cfg.cloudUserId);
+      Serial.printf("MQTT: [%d] userId=%s\n", i, logId(cfg.cloudUserId));
       savePrinterConfig(i);
     }
   }
@@ -2434,6 +2483,8 @@ static void initConnSlot(uint8_t i) {
   c.initialPushallSent = false;
   c.gotDataSinceConnect = false;
   c.consecutiveFails = 0;
+  c.authRefusals = 0;
+  c.retryDelayMs = 0;
   c.printerUnreachable = false;
   c.disconnectSince = 0;
   c.wasConnected = false;
@@ -2454,7 +2505,7 @@ static void initConnSlot(uint8_t i) {
     c.active = true;
     PrinterConfig& cfg = printers[i].config;
     Serial.printf("MQTT: [%d] '%s' serial=%s mode=%s — ready\n",
-                  i, cfg.name, cfg.serial,
+                  i, cfg.name, logId(cfg.serial),
                   isCloudMode(cfg.mode) ? "CLOUD" : "LOCAL");
   } else {
     c.active = false;
@@ -2538,12 +2589,36 @@ void handleBambuMqtt() {
   }
 }
 
+static void resetSlotBackoff(uint8_t slot) {
+  MqttConn& c = conns[slot];
+  c.consecutiveFails = 0;
+  // Waking the screen again and again must not hammer the cloud broker.
+  const unsigned long since = millis() - c.diag.lastAttemptMs;
+  if (isCloudMode(printers[slot].config.mode) && c.diag.lastAttemptMs && since < BAMBU_CLOUD_RETRY_BASE_MS) {
+    c.lastReconnectAttempt = c.diag.lastAttemptMs;
+    c.retryDelayMs = BAMBU_CLOUD_RETRY_BASE_MS;
+    return;
+  }
+  c.lastReconnectAttempt = 0;  // force immediate retry
+  c.retryDelayMs = 0;
+}
+
+void mqttTokenChanged() {
+  // Every cloud slot shares the token.
+  for (uint8_t i = 0; i < MAX_ACTIVE_PRINTERS; i++) {
+    if (!isCloudMode(printers[i].config.mode)) continue;
+    conns[i].authRefusals = 0;
+    resetSlotBackoff(i);
+  }
+}
+
 void resetMqttBackoff() {
   for (uint8_t i = 0; i < MAX_ACTIVE_PRINTERS; i++) {
-    conns[i].consecutiveFails = 0;
-    conns[i].lastReconnectAttempt = 0;  // force immediate retry
+    // Waking the screen does not bring a dead token back to life.
+    if (conns[i].authRefusals >= BAMBU_CLOUD_REFUSED_MAX && isCloudMode(printers[i].config.mode)) continue;
+    resetSlotBackoff(i);
   }
-  Serial.println("MQTT: backoff reset, reconnecting immediately");
+  Serial.println("MQTT: backoff reset");
 }
 
 void requestCloudRefresh(uint8_t slot) {
