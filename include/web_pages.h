@@ -726,11 +726,12 @@ R"rawliteral(
 <div class="section" id="sec-clock" hidden>
   <div class="section-intro">
     <h2>Clock</h2>
-    <p>The clock screen shown as the screensaver.</p>
+    <p class="tft-only">The clock screen shown as the screensaver.</p>
+    <p class="epaper-only">Local time and outdoor weather on the ePaper dashboard.</p>
   </div>
 
   <div class="card">
-    <div class="card-head"><div><h3>Clock</h3><p>Timezone, format, and color of the clock screen.</p></div></div>
+    <div class="card-head"><div><h3>Clock</h3><p class="tft-only">Timezone, format, and color of the clock screen.</p><p class="epaper-only">Set your local timezone and time format.</p></div></div>
       <div class="field">
         <label for="tz">Timezone (DST switches automatically)</label>
         <select id="tz"></select>
@@ -739,7 +740,7 @@ R"rawliteral(
         <input type="checkbox" id="use24h" value="1" %USE24H% onchange="toggleSetting('use24h',this.checked)">
         <label for="use24h">24-hour time format</label>
       </label>
-      <div class="field" style="margin-top:var(--sp-3)">
+      <div class="field tft-only" style="margin-top:var(--sp-3)">
         <label for="datefmt">Date format</label>
         <select id="datefmt">
           <option value="0" %DATEFMT0%>DD.MM.YYYY (31.12.2025)</option>
@@ -750,7 +751,7 @@ R"rawliteral(
           <option value="5" %DATEFMT5%>MMM DD, YYYY (Dec 31, 2025)</option>
         </select>
       </div>
-      <div class="row">
+      <div class="row tft-only">
         <div class="field">
           <label for="clk_time">Time color</label>
           <div class="hstack"><input type="color" id="clk_time" value="%CLK_TIME%"><span class="mono small text-dim">%CLK_TIME%</span></div>
@@ -760,7 +761,7 @@ R"rawliteral(
           <div class="hstack"><input type="color" id="clk_date" value="%CLK_DATE%"><span class="mono small text-dim">%CLK_DATE%</span></div>
         </div>
       </div>
-      <div class="field">
+      <div class="field tft-only">
         <label for="clk_size">Time size</label>
         <select id="clk_size">
           <option value="0" %CLKSZ0%>Auto (default)</option>
@@ -769,7 +770,7 @@ R"rawliteral(
           <option value="3" %CLKSZ3%>Large (falls back if screen too narrow)</option>
         </select>
       </div>
-      <div class="field">
+      <div class="field tft-only">
         <label for="clk_dsize">Date size</label>
         <select id="clk_dsize">
           <option value="0" %CLKDS0%>Auto (match time size)</option>
@@ -778,18 +779,18 @@ R"rawliteral(
           <option value="3" %CLKDS3%>Large (falls back if too wide)</option>
         </select>
       </div>
-      <label class="check-row">
+      <label class="check-row tft-only">
         <input type="checkbox" id="clk_hidedate" value="1" %CLK_HIDEDATE% onchange="toggleSetting('clkhd',this.checked)">
         <label for="clk_hidedate">Hide date (time only)</label>
       </label>
-    <label class="check-row" id="pong-row" style="%PONG_DISP%">
+    <label class="check-row tft-only" id="pong-row" style="%PONG_DISP%">
       <input type="checkbox" id="pong" value="1" %PONG% onchange="toggleSetting('pong',this.checked)">
       <label for="pong">Breakout clock (animated game as screensaver)</label>
     </label>
-    <div class="help-text" style="padding-left:28px">Without a physical button, clock is always shown instead of turning the display off.</div>
+    <div class="help-text tft-only" style="padding-left:28px">Without a physical button, clock is always shown instead of turning the display off.</div>
   </div>
 
-  <div class="card">
+  <div class="card tft-only">
     <div class="card-head"><div><h3>Clock screen info</h3><p>Show each configured printer's name and LAN IP in a small footer on the idle/clock screen. Handy when you run several units side by side.</p></div></div>
     <label class="check-row">
       <input type="checkbox" id="clkinfo" value="1" %CLK_INFO% onchange="toggleSetting('clkinfo',this.checked)">
@@ -799,6 +800,21 @@ R"rawliteral(
 
   <div class="action-bar" style="border:none;padding:0;margin:0">
     <button type="button" class="btn btn-primary" onclick="applyDisplay()">Apply Display Settings</button>
+  </div>
+  <div class="card epaper-only">
+    <div class="card-head"><div><h3>Dashboard clock &amp; weather</h3><p>Show time and current outdoor conditions alongside printer status.</p></div></div>
+    <label class="check-row"><input type="checkbox" id="ep-clock" checked> <span>Show clock</span></label>
+    <div class="field">
+      <label for="ep-cadence">Clock update interval</label>
+      <select id="ep-cadence"><option value="1">Every minute</option><option value="5">Every 5 minutes (fewer refreshes)</option></select>
+    </div>
+    <label class="check-row"><input type="checkbox" id="ep-weather"> <span>Show weather</span></label>
+    <div class="row">
+      <div class="field"><label for="ep-lat">Latitude</label><input type="number" id="ep-lat" min="-90" max="90" step="any" placeholder="e.g. 32.08"></div>
+      <div class="field"><label for="ep-lon">Longitude</label><input type="number" id="ep-lon" min="-180" max="180" step="any" placeholder="e.g. 34.78"></div>
+    </div>
+    <div class="help-text" id="ep-weather-help">Enter your preferred location manually. Approximate city coordinates are fine. Weather uses HTTPS requests to Open-Meteo every 30 minutes and displays temperatures in Celsius. <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Weather data by Open-Meteo</a> (free API for non-commercial use).</div>
+    <div class="action-bar"><span id="ep-extras-status" role="status">Loading settings...</span><button type="button" id="ep-save" class="btn btn-primary" onclick="saveEpaperExtras()" disabled>Save Dashboard Settings</button></div>
   </div>
 </div>
 
